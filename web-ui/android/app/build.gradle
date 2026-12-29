@@ -1,0 +1,118 @@
+apply plugin: 'com.android.application'
+
+// 5 号 M3：版本号唯一真源是 package.json；versionCode 取 ../build-number.json 的 buildNumber。
+def appVersion = new groovy.json.JsonSlurper().parse(rootProject.file('../package.json')).version
+def buildNumber = new groovy.json.JsonSlurper().parse(rootProject.file('../build-number.json')).buildNumber
+
+// 5 号 M4：release 签名三项来自环境变量；只在请求了 release 任务时校验，缺哪个报哪个。
+def ksFile = System.getenv('MONITORING_KEYSTORE_FILE')
+def ksPassword = System.getenv('MONITORING_KEYSTORE_PASSWORD')
+def ksAlias = System.getenv('MONITORING_KEYSTORE_ALIAS')
+def hasReleaseSigning = ksFile && ksPassword && ksAlias
+if (gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') || it.toLowerCase() == 'build' } && !hasReleaseSigning) {
+    def missing = []
+    if (!ksFile) missing << 'MONITORING_KEYSTORE_FILE'
+    if (!ksPassword) missing << 'MONITORING_KEYSTORE_PASSWORD'
+    if (!ksAlias) missing << 'MONITORING_KEYSTORE_ALIAS'
+    throw new GradleException('缺少 release 签名环境变量: ' + missing.join(', '))
+}
+
+// 4 号 M1：PPCS 初始化串与连接参数由构建期环境变量注入 BuildConfig（不入库）。
+// PPCS_INIT_STR 给 PPCS_Initialize，PPCS_INIT_KEY 给 PPCS_ConnectByServer；两者缺一即在配置阶段失败。
+def ppcsInitKey = System.getenv('PPCS_INIT_KEY')
+def ppcsInitStr = System.getenv('PPCS_INIT_STR')
+def ppcsMissing = []
+if (!ppcsInitKey) ppcsMissing << 'PPCS_INIT_KEY'
+if (!ppcsInitStr) ppcsMissing << 'PPCS_INIT_STR'
+if (!ppcsMissing.isEmpty()) {
+    throw new GradleException('缺少 PPCS 环境变量: ' + ppcsMissing.join(', '))
+}
+def parsePpcsInt = { String name, String raw, int defaultValue ->
+    if (!raw) return defaultValue
+    if (!raw.isInteger()) throw new GradleException(name + ' 必须是整数')
+    return raw.toInteger()
+}
+def ppcsMode = parsePpcsInt('PPCS_MODE', System.getenv('PPCS_MODE'), 94)
+def ppcsRes = parsePpcsInt('PPCS_RES', System.getenv('PPCS_RES'), 2)
+def ppcsUserId = parsePpcsInt('PPCS_USER_ID', System.getenv('PPCS_USER_ID'), 0)
+def javaString = { String s ->
+    '"' + s.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r') + '"'
+}
+
+android {
+    namespace "com.monitoring.client"
+    compileSdk rootProject.ext.compileSdkVersion
+    buildFeatures {
+        // AGP 8 默认关闭 BuildConfig，PPCS 参数需要它
+        buildConfig true
+    }
+    defaultConfig {
+        applicationId "com.monitoring.client"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode buildNumber
+        versionName appVersion
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+        buildConfigField "String", "PPCS_INIT_KEY", javaString(ppcsInitKey)
+        buildConfigField "String", "PPCS_INIT_STR", javaString(ppcsInitStr)
+        buildConfigField "int", "PPCS_MODE", ppcsMode.toString()
+        buildConfigField "int", "PPCS_RES", ppcsRes.toString()
+        buildConfigField "int", "PPCS_USER_ID", ppcsUserId.toString()
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    if (hasReleaseSigning) {
+        signingConfigs {
+            release {
+                storeFile file(ksFile)
+                storePassword ksPassword
+                keyAlias ksAlias
+                keyPassword ksPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

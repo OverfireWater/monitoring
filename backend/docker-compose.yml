@@ -1,0 +1,59 @@
+# 13 号 M9：api 容器 + 外部 MySQL（不起 db 容器）。
+# 管理端 admin-ui 容器在 15 号落地后加入本文件。
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        VERSION: ${VERSION:-dev}
+    restart: unless-stopped
+    # 与宿主机 MySQL（127.0.0.1:3307）同网络：用 host 网络，DB_DSN 里的 127.0.0.1 才可达。
+    # 生产访问路径：客户端 → 宿主机 Nginx(HTTPS) → admin-ui(127.0.0.1:8081) → api(127.0.0.1:8080)。
+    # 浏览器只在 HTTPS 下发送 Secure Cookie，禁止把 8081 直接暴露给局域网/公网。
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      APP_ENV: prod
+      APP_ADDR: 127.0.0.1:8080
+      # 反代（admin-ui 的 Nginx 在 host 网络访问 127.0.0.1:8080）：信任本机回环转发的 X-Forwarded-For，
+      # 这样来源白名单/限流/审计 IP 拿到的是真实客户端 IP。
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32}
+      # 管理端来源白名单：填允许访问管理端的客户端网段（默认仅本机；局域网访问必须显式放行）
+      ADMIN_ALLOW_CIDRS: ${ADMIN_ALLOW_CIDRS:-127.0.0.1/32,::1/128}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+  admin-ui:
+    depends_on:
+      - api
+    build:
+      context: ../admin-ui
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # 与 api 同机：host 网络，Nginx 反代 /admin/v1 到 127.0.0.1:8080，只监听 127.0.0.1:8081
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/"]
+      interval: 30s
+      timeout: 3s
+      retries: 3

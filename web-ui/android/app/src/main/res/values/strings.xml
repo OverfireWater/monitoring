@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">monitoring</string>
+    <string name="title_activity_main">monitoring</string>
+    <string name="package_name">com.monitoring.client</string>
+    <string name="custom_url_scheme">com.monitoring.client</string>
+</resources>

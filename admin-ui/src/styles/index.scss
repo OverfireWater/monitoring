@@ -1,0 +1,10 @@
+@use "./reset";
+
+body {
+  background-color: var(--el-bg-color-page);
+  color: var(--el-text-color-primary);
+}
+
+.text-right {
+  text-align: right;
+}

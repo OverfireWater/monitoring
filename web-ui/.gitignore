@@ -1,0 +1,18 @@
+# 构建产物与依赖（AGENTS 第 10 节：web-ui/dist/ 与 node_modules/ 不入库）
+dist/
+node_modules/
+# 4 号 M2：真实环境变量文件不入库，示例保留
+.env*
+!.env.example
+# tsc -b 的增量缓存（含路径信息，不应入库）
+*.tsbuildinfo
+src-tauri/target/
+src-tauri/gen/schemas/
+# 5 号 M2：Android 构建产物与 cap sync 生成的资产（不入库）
+android/app/build/
+android/.gradle/
+android/local.properties
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/build/

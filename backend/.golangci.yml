@@ -1,0 +1,81 @@
+version: "2"
+
+run:
+  timeout: 3m
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - funlen
+    - gocyclo
+    - govet
+    - ineffassign
+    - lll
+    - staticcheck
+    - unused
+  settings:
+    funlen:
+      lines: 60
+      statements: 40
+    gocyclo:
+      min-complexity: 15
+    lll:
+      line-length: 120
+    depguard:
+      rules:
+        api-no-admin:
+          files:
+            - "**/internal/api/**"
+          deny:
+            - pkg: "monitoring/backend/internal/admin"
+              desc: "api 与 admin 互不 import（20 号 M1）"
+        admin-no-api:
+          files:
+            - "**/internal/admin/**"
+          deny:
+            - pkg: "monitoring/backend/internal/api"
+              desc: "admin 与 api 互不 import（20 号 M1）"
+        repo-no-outer:
+          files:
+            - "**/internal/repo/**"
+          deny:
+            - pkg: "monitoring/backend/internal/api"
+            - pkg: "monitoring/backend/internal/admin"
+        domain-stdlib-only:
+          files:
+            - "**/internal/domain/**"
+          deny:
+            - pkg: "monitoring/backend/internal"
+              desc: "domain 不依赖本项目其它层（21 号 M2）"
+            - pkg: "!$gostd"
+              desc: "domain 只允许标准库（21 号 M2）"
+        handler-no-repo-gorm:
+          files:
+            - "**/internal/api/handler/**"
+            - "**/internal/admin/handler/**"
+          deny:
+            - pkg: "monitoring/backend/internal/repo"
+              desc: "handler 不得直连 repo（21 号 V2）"
+            - pkg: "gorm.io/gorm"
+              desc: "handler 不得持有 *gorm.DB（21 号 V2）"
+        service-no-http:
+          files:
+            - "**/internal/api/service/*.go"
+            - "!**/internal/api/service/*_test.go"
+            - "**/internal/admin/service/*.go"
+            - "!**/internal/admin/service/*_test.go"
+          deny:
+            - pkg: "github.com/gin-gonic/gin"
+              desc: "service 不解析 HTTP（21 号 M2）"
+            - pkg: "gorm.io/gorm"
+              desc: "service 不直接访问数据库（21 号 M2）"
+            - pkg: "monitoring/backend/internal/repo"
+              desc: "service 只依赖自己声明的接口，不 import repo 实现（21 号 R3）"
+            - pkg: "monitoring/backend/internal/api"
+            - pkg: "monitoring/backend/internal/admin"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

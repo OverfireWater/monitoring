@@ -1,0 +1,46 @@
+# 样本 / 反编译 / 取证 / 运行产物（含敏感信息，不入库）
+apk/
+work/
+notes/
+runtime/
+.dev/
+backend/tmp/
+backend/bin/
+
+# 配置与密钥
+backend/.env
+.env
+.env.*
+**/.env
+**/.env.*
+!backend/.env.example
+!**/.env.example
+*.jks
+*.keystore
+*.p12
+*.pem
+tools/*/config.json
+
+# 依赖与构建产物
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+**/build/
+**/.gradle/
+web-ui/android/app/build/
+web-ui/android/.gradle/
+**/__pycache__/
+*.pyc
+.DS_Store
+**/local.properties
+.idea/
+*.iml
+
+# 本地工具 / 助手
+.dsh/
+.agents/
+.impeccable/
+
+# 厂商 SDK 二进制（BYO-SDK，不入公开源码库）
+**/jniLibs/**/*.so

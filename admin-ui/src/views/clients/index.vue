@@ -1,15 +1,14 @@
 <template>
   <el-card shadow="never">
     <template #header>客户端准入</template>
-    <div class="toolbar">
-      <span class="toolbar-label">状态</span>
-      <el-select v-model="filter" style="width: 160px" @change="load">
-        <el-option label="全部" value=""></el-option>
-        <el-option label="待审核" value="0"></el-option>
-        <el-option label="已放行" value="1"></el-option>
-        <el-option label="已禁用" value="2"></el-option>
-      </el-select>
-    </div>
+    <el-tabs v-model="filter" class="status-tabs" @tab-change="load">
+      <el-tab-pane v-for="t in TABS" :key="t.value" :name="t.value">
+        <template #label>
+          {{ t.label }}
+          <span class="tab-count">{{ counts[t.value] ?? '—' }}</span>
+        </template>
+      </el-tab-pane>
+    </el-tabs>
     <el-alert v-if="err" :title="err" type="error" :closable="false" class="page-alert"></el-alert>
     <el-table v-loading="loading" :data="items" stripe>
       <el-table-column prop="id" label="ID" width="80"></el-table-column>
@@ -27,17 +26,23 @@
         </template>
       </el-table-column>
       <el-table-column prop="createdAt" label="提交时间" min-width="210"></el-table-column>
-      <el-table-column label="操作" min-width="460">
+      <el-table-column label="操作" width="250" fixed="right">
         <template #default="{ row }">
           <div class="actions">
             <el-button v-if="row.status === 0" type="primary" size="small" @click="approve(row.id)">放行</el-button>
-            <template v-if="row.status !== 2">
-              <el-input v-model="reasons[row.id]" placeholder="禁用原因（必填）" maxlength="255" size="small"
-                        class="reason-input"></el-input>
-              <el-button size="small" @click="disable(row.id)">禁用</el-button>
-            </template>
-            <el-button v-if="row.status !== 0" size="small" @click="reset(row.id)">解绑</el-button>
             <el-button size="small" @click="openDevices(row)">设备授权</el-button>
+            <el-dropdown trigger="click" @command="onCommand($event, row)">
+              <el-button size="small">
+                更多
+                <el-icon class="el-icon--right"><ArrowDown/></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="row.status !== 2" command="disable">禁用</el-dropdown-item>
+                  <el-dropdown-item v-if="row.status !== 0" command="reset">解绑</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </template>
       </el-table-column>
@@ -67,7 +72,7 @@
       <el-table-column label="授权时间" min-width="170">
         <template #default="{ row }">{{ row.grantedAt ?? '—' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="100">
+      <el-table-column label="操作" width="100" fixed="right">
         <template #default="{ row }">
           <el-button v-if="row.authorized" size="small" type="danger" @click="revokeDevice(row)">撤销</el-button>
           <el-button v-else size="small" type="primary" @click="authorizeDevice(row)">授权</el-button>
@@ -81,8 +86,9 @@
 </template>
 
 <script setup lang="ts">
-import {onMounted, reactive, ref} from "vue";
-import {ElMessage} from "element-plus";
+import {onMounted, ref} from "vue";
+import {ElMessage, ElMessageBox} from "element-plus";
+import {ArrowDown} from "@element-plus/icons-vue";
 import {
   approveClient,
   authorizeClientDevice,
@@ -98,22 +104,43 @@ import {errorMessage} from "@/utils/request";
 import {confirmAction} from "@/utils/confirm";
 
 const STATUS: Record<number, string> = {0: '待审核', 1: '已放行', 2: '已禁用'}
+const TABS = [
+  {label: '待审核', value: '0'},
+  {label: '已放行', value: '1'},
+  {label: '已禁用', value: '2'},
+  {label: '全部', value: ''},
+]
 
 const loading = ref(false)
 const err = ref('')
 const items = ref<ClientItem[]>([])
 // 与旧版一致：默认查看待审核
 const filter = ref<string>('0')
-const reasons = reactive<Record<number, string>>({})
+const counts = ref<Record<string, number>>({})
 const deviceDialog = ref(false)
 const deviceClient = ref<ClientItem | null>(null)
 const deviceItems = ref<ClientDeviceAccessItem[]>([])
 const deviceLoading = ref(false)
 const deviceErr = ref('')
 
+const loadCounts = async () => {
+  try {
+    const [pending, approved, disabled] = await Promise.all([0, 1, 2].map((status) => listClients({size: 1, status})))
+    counts.value = {
+      '0': pending.total,
+      '1': approved.total,
+      '2': disabled.total,
+      '': pending.total + approved.total + disabled.total,
+    }
+  } catch {
+    // 计数失败不影响列表
+  }
+}
+
 const load = async () => {
   loading.value = true
   err.value = ''
+  void loadCounts()
   try {
     const res = await listClients({
       size: 100,
@@ -144,12 +171,31 @@ const act = async (action: () => Promise<unknown>) => {
 const approve = (id: number) => act(() => approveClient(id))
 
 const disable = async (id: number) => {
-  const reason = (reasons[id] ?? '').trim()
-  if (!reason) {
-    err.value = '禁用必须填写原因'
+  let reason: string
+  try {
+    const res = await ElMessageBox.prompt('请输入禁用原因（必填）', '禁用客户端', {
+      confirmButtonText: '禁用',
+      cancelButtonText: '取消',
+      inputPlaceholder: '禁用原因（必填）',
+      inputValidator: (v: string) => (v && v.trim() ? true : '禁用必须填写原因'),
+    })
+    reason = res.value.trim()
+  } catch {
     return
   }
-  await act(() => disableClient(id, reason))
+  err.value = ''
+  try {
+    await disableClient(id, reason)
+    ElMessage.success('操作成功')
+    await load()
+  } catch (e) {
+    err.value = errorMessage(e)
+  }
+}
+
+const onCommand = (cmd: unknown, row: ClientItem) => {
+  if (cmd === 'disable') void disable(row.id)
+  else if (cmd === 'reset') void reset(row.id)
 }
 
 const reset = (id: number) => act(() => resetClient(id))
@@ -203,16 +249,32 @@ const revokeDevice = async (row: ClientDeviceAccessItem) => {
 </script>
 
 <style scoped lang="scss">
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 16px;
+.status-tabs {
+  margin-bottom: 8px;
 }
 
-.toolbar-label {
-  color: var(--el-text-color-regular);
-  font-size: 14px;
+.status-tabs :deep(.el-tabs__content) {
+  display: none;
+}
+
+.tab-count {
+  display: inline-block;
+  min-width: 18px;
+  height: 18px;
+  line-height: 18px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--el-fill-color);
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.status-tabs :deep(.el-tabs__item.is-active .tab-count) {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
 }
 
 .page-alert {
@@ -223,10 +285,5 @@ const revokeDevice = async (row: ClientDeviceAccessItem) => {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-}
-
-.reason-input {
-  width: 180px;
 }
 </style>

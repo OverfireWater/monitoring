@@ -100,7 +100,15 @@ export default function Device({ deviceId, alias, canPtz, devType, channelCount,
         <span className="dark-title">{alias || `设备 ${deviceId}`}</span>
       </header>
       <div className="dark-body">
-        {phase === 'unavailable' && <p className="hint">实时画面仅在手机 App 内可用</p>}
+        {phase === 'unavailable' && (
+          <>
+            <p className="dark-msg">实时画面需要在 Android App 内查看</p>
+            <p className="hint">当前是网页预览，只展示设备信息；请安装手机 App 后查看实时画面。</p>
+            <button type="button" className="btn-primary" onClick={onBack}>
+              返回设备列表
+            </button>
+          </>
+        )}
         {phase === 'opening' && (
           <div className="center-box">
             <span className="spinner light" role="progressbar" aria-label="正在打开实时画面" />

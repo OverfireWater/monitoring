@@ -82,10 +82,16 @@ export function parseGiteeRelease(payload: unknown, currentVersion: string): Upd
   }
 }
 
-// checkForUpdate：读 Gitee 最新 Release；未配置 / 无 release / 超时 / 非 2xx / 无 APK → null。
-export async function checkForUpdate(currentVersion: string): Promise<UpdateRelease | null> {
+export type UpdateCheckOutcome = {
+  release: UpdateRelease | null
+  // true 表示网络/配置/解析失败；false 表示请求成功（无 release 也算成功）
+  failed: boolean
+}
+
+// checkForUpdateOutcome：读 Gitee 最新 Release；manual 检查需要区分「失败」与「已是最新」。
+export async function checkForUpdateOutcome(currentVersion: string): Promise<UpdateCheckOutcome> {
   const slug = repo()
-  if (!REPO_RE.test(slug)) return null
+  if (!REPO_RE.test(slug)) return {release: null, failed: true}
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS)
   try {
@@ -94,14 +100,19 @@ export async function checkForUpdate(currentVersion: string): Promise<UpdateRele
       cache: 'no-store',
       signal: controller.signal,
     })
-    if (!resp.ok) return null
-    return parseGiteeRelease(await resp.json(), currentVersion)
+    if (!resp.ok) return {release: null, failed: resp.status !== 404}
+    return {release: parseGiteeRelease(await resp.json(), currentVersion), failed: false}
   } catch (e) {
     console.warn('update check failed:', e instanceof Error ? e.message : e)
-    return null
+    return {release: null, failed: true}
   } finally {
     clearTimeout(timer)
   }
+}
+
+// checkForUpdate：启动检查用，只返回更新信息（失败/无更新都为 null）。
+export async function checkForUpdate(currentVersion: string): Promise<UpdateRelease | null> {
+  return (await checkForUpdateOutcome(currentVersion)).release
 }
 
 // checkForUpdateOnce：每次页面启动只发一次请求（dev StrictMode 双执行时复用到同一 Promise）。

@@ -9,7 +9,7 @@ import Devices from './pages/Devices'
 import My from './pages/My'
 import type { HomeTab } from './pages/ui'
 import UpdateDialog from './update/UpdateDialog'
-import { checkForUpdateOnce, updateCheckEnabled, type UpdateRelease } from './update/gitee'
+import { checkForUpdateOnce, checkForUpdateOutcome, updateCheckEnabled, type UpdateRelease } from './update/gitee'
 import { openExternalUrl } from './systemNative'
 
 // 等待/禁用页每 30 秒自动轮询一次状态（14 号 D14-6 方向 A：不做推送）。
@@ -27,6 +27,8 @@ export default function App() {
   const [update, setUpdate] = useState<UpdateRelease | null>(null)
   const [updateOpen, setUpdateOpen] = useState(false)
   const [updateChecking, setUpdateChecking] = useState(() => updateCheckEnabled())
+  const [updateNotice, setUpdateNotice] = useState('')
+  const noticeTimer = useRef<number | null>(null)
   // 点了「下载」后本次启动不再自动进入实时页（避免浏览器下载时被原生播放页打断）。
   const [suppressAutoEnter, setSuppressAutoEnter] = useState(false)
 
@@ -91,6 +93,38 @@ export default function App() {
     void refresh()
   }, [refresh])
 
+  const showNotice = useCallback((msg: string) => {
+    setUpdateNotice(msg)
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
+    noticeTimer.current = window.setTimeout(() => {
+      setUpdateNotice('')
+      noticeTimer.current = null
+    }, 2200)
+  }, [])
+
+  useEffect(
+    () => () => {
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
+    },
+    [],
+  )
+
+  // 「我的」页手动检查：有更新弹窗；否则提示已是最新/检查失败。
+  const checkUpdateNow = useCallback(() => {
+    if (updateChecking) return
+    setUpdateChecking(true)
+    void checkForUpdateOutcome(__APP_VERSION__)
+      .then(({release, failed}) => {
+        if (release) {
+          setUpdate(release)
+          setUpdateOpen(true)
+        } else {
+          showNotice(failed ? '检查更新失败，请稍后重试' : '当前已是最新版本')
+        }
+      })
+      .finally(() => setUpdateChecking(false))
+  }, [updateChecking, showNotice])
+
   const closeUpdate = useCallback(() => setUpdateOpen(false), [])
   const downloadUpdate = useCallback(() => {
     if (!update) return
@@ -108,7 +142,8 @@ export default function App() {
     content = (
       <main className="page boot">
         <div className="brand-bar">
-          <span className="brand">监控</span>
+          <img className="brand-logo" src="/logo.png" alt="" aria-hidden="true" />
+        <span className="brand">监控</span>
         </div>
         <div className="center-box grow">
           <span className="spinner" role="progressbar" aria-label="正在确认设备状态" />
@@ -151,6 +186,8 @@ export default function App() {
         refreshing={refreshing}
         onRefresh={() => void refresh()}
         onOpenDevices={() => setTab('devices')}
+        onCheckUpdate={checkUpdateNow}
+        updateChecking={updateChecking}
       />
     )
   } else {
@@ -162,6 +199,11 @@ export default function App() {
       {content}
       {updateOpen && update ? (
         <UpdateDialog current={__APP_VERSION__} release={update} onDownload={downloadUpdate} onClose={closeUpdate} />
+      ) : null}
+      {updateNotice ? (
+        <div className="update-toast" role="status">
+          {updateNotice}
+        </div>
       ) : null}
     </>
   )

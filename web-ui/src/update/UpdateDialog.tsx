@@ -37,7 +37,7 @@ export default function UpdateDialog({ current, release, onDownload, onClose }: 
           <h2 id="update-title" className="update-title">
             发现新版本 v{release.version}
           </h2>
-          <p className="update-sub">当前版本 v{current} · 下载完成后需手动安装</p>
+          <p className="update-sub"><span>当前版本 v{current}</span><span>下载完成后需手动安装</span></p>
         </header>
         <div className="update-notes" id="update-notes">
           {release.notes || '暂无更新说明'}

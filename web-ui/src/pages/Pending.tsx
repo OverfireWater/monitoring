@@ -42,6 +42,7 @@ export default function Pending({ clientNo, createdAt, onRefresh, refreshing }: 
   return (
     <main className="page white">
       <div className="brand-bar">
+        <img className="brand-logo" src="/logo.png" alt="" aria-hidden="true" />
         <span className="brand">监控</span>
       </div>
       <div className="screen-body">

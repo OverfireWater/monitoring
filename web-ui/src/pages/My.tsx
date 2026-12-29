@@ -12,6 +12,8 @@ type Props = {
   refreshing: boolean
   onRefresh: () => void
   onOpenDevices: () => void
+  onCheckUpdate: () => void
+  updateChecking: boolean
 }
 
 function Chevron() {
@@ -22,7 +24,7 @@ function Chevron() {
   )
 }
 
-export default function My({ clientNo, refreshing, onRefresh, onOpenDevices }: Props) {
+export default function My({ clientNo, refreshing, onRefresh, onOpenDevices, onCheckUpdate, updateChecking }: Props) {
   const [count, setCount] = useState<number | null>(null)
 
   useEffect(() => {
@@ -59,7 +61,7 @@ export default function My({ clientNo, refreshing, onRefresh, onOpenDevices }: P
           <div className="me-sub">已授权 {count ?? '—'} 台设备</div>
         </section>
         <div className="me-list">
-          <div className="me-item">
+          <button type="button" className="me-item" onClick={onCheckUpdate} disabled={updateChecking}>
             <span className="ic">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="9" />
@@ -67,9 +69,9 @@ export default function My({ clientNo, refreshing, onRefresh, onOpenDevices }: P
               </svg>
             </span>
             <span className="l">检查更新</span>
-            <span className="v">{VERSION}</span>
+            <span className="v">{updateChecking ? '检查中…' : VERSION}</span>
             <Chevron />
-          </div>
+          </button>
           <button type="button" className="me-item" onClick={onRefresh} disabled={refreshing}>
             <span className="ic">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">

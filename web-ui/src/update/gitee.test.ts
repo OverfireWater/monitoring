@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { checkForUpdate, compareVersions, parseGiteeRelease } from './gitee'
+import { checkForUpdate, checkForUpdateOutcome, compareVersions, parseGiteeRelease } from './gitee'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -98,7 +98,9 @@ describe('checkForUpdate', () => {
     vi.stubEnv('VITE_GITEE_REPO', 'owner/release-repo')
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"message":"Not Found"}', { status: 404 })))
     await expect(checkForUpdate('1.0.1')).resolves.toBeNull()
+    await expect(checkForUpdateOutcome('1.0.1')).resolves.toEqual({release: null, failed: false})
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
     await expect(checkForUpdate('1.0.1')).resolves.toBeNull()
+    await expect(checkForUpdateOutcome('1.0.1')).resolves.toEqual({release: null, failed: true})
   })
 })

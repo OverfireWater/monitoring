@@ -26,6 +26,7 @@ export default function Disabled({ reason, clientNo, onRefresh, refreshing }: Pr
   return (
     <main className="page white">
       <div className="brand-bar">
+        <img className="brand-logo" src="/logo.png" alt="" aria-hidden="true" />
         <span className="brand">监控</span>
       </div>
       <div className="screen-body">

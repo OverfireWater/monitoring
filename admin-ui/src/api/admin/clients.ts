@@ -2,6 +2,7 @@ import {http} from "@/utils/request";
 
 export interface ClientItem {
     id: number
+    clientNo: string
     fpShort: string
     model: string
     osVersion: string

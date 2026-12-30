@@ -4,7 +4,9 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"monitoring/backend/internal/crypto"
 	"monitoring/backend/internal/domain"
@@ -20,6 +22,8 @@ type AdminStore interface {
 	RevokeSession(ctx context.Context, tokenHash string, at time.Time) error
 	GetAdminSession(ctx context.Context, tokenHash string) (domain.AdminSession, error)
 	TouchAdminSession(ctx context.Context, tokenHash string, expiresAt, now time.Time) error
+	UpdateDisplayName(ctx context.Context, id uint64, displayName string) error
+	ChangePassword(ctx context.Context, adminID uint64, pwdHash, keepTokenHash string, at time.Time) error
 }
 
 // 会话策略（13 号 M4）。
@@ -109,6 +113,51 @@ func (s *SessionService) Logout(ctx context.Context, adminID uint64, token, ip s
 // Me 返回当前管理员。
 func (s *SessionService) Me(ctx context.Context, adminID uint64) (domain.Admin, error) {
 	return s.admins.GetByID(ctx, adminID)
+}
+
+// UpdateProfile 修改当前管理员显示名称；写审计 admin.profile.update。
+func (s *SessionService) UpdateProfile(ctx context.Context, adminID uint64, displayName, ip string) (domain.Admin, error) {
+	displayName = strings.TrimSpace(displayName)
+	if adminID == 0 || displayName == "" || utf8.RuneCountInString(displayName) > 64 {
+		return domain.Admin{}, domain.ErrValidation
+	}
+	if _, err := s.admins.GetByID(ctx, adminID); err != nil {
+		return domain.Admin{}, err
+	}
+	if err := s.admins.UpdateDisplayName(ctx, adminID, displayName); err != nil {
+		return domain.Admin{}, err
+	}
+	s.writeAudit(ctx, adminID, "admin.profile.update", ip, domain.AuditOK)
+	return s.admins.GetByID(ctx, adminID)
+}
+
+// ChangePassword 校验当前口令后修改；保留当前会话，吊销该管理员的其他会话。
+func (s *SessionService) ChangePassword(
+	ctx context.Context, adminID uint64, currentPassword, newPassword, token, ip string,
+) error {
+	if adminID == 0 || currentPassword == "" || len(newPassword) < 8 || len(newPassword) > 72 {
+		return domain.ErrValidation
+	}
+	admin, err := s.admins.GetByID(ctx, adminID)
+	if err != nil {
+		return err
+	}
+	if !crypto.CheckPassword(admin.PwdHash, currentPassword) {
+		s.writeAudit(ctx, adminID, "admin.password.change", ip, domain.AuditFail)
+		return domain.ErrPasswordIncorrect
+	}
+	if crypto.CheckPassword(admin.PwdHash, newPassword) {
+		return domain.ErrValidation
+	}
+	hash, err := crypto.HashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	if err := s.admins.ChangePassword(ctx, adminID, hash, domain.HashToken(token), s.now()); err != nil {
+		return err
+	}
+	s.writeAudit(ctx, adminID, "admin.password.change", ip, domain.AuditOK)
+	return nil
 }
 
 // Renew 滑动续期：每次续 12 小时，但不超过首次签发后 7 天（13 号 M4）。

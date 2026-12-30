@@ -7,7 +7,7 @@ import (
 
 // ValidForwardedFor 校验 X-Forwarded-For 里的每一项都是合法 IP。
 // 非法值会被 gin 忽略并回落到对端地址，使「不同出口 IP」被塌缩成同一个地址、
-// 从而绕过 IP 漂移计数与按 IP 的限流桶（review-14c P-05），所以显式拒绝。
+// 从而绕过按 IP 的限流桶（review-14c P-05），所以显式拒绝。
 // 空头视为合法（直连场景没有转发头）。
 func ValidForwardedFor(raw string) bool {
 	if strings.TrimSpace(raw) == "" {

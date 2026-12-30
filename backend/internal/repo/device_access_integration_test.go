@@ -5,10 +5,12 @@ package repo
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"monitoring/backend/internal/domain"
+	"monitoring/backend/internal/model"
 )
 
 func accessByDevice(t *testing.T, items []domain.DeviceAccess) map[uint64]domain.DeviceAccess {
@@ -89,5 +91,45 @@ func TestDeviceAccessRevoke(t *testing.T) {
 	rows, total, err := devices.List(ctx, domain.DeviceListQuery{ClientID: clientID, Limit: 200})
 	if err != nil || total != 0 || len(rows) != 0 {
 		t.Fatalf("撤销后列表应不含该设备：total=%d len=%d err=%v", total, len(rows), err)
+	}
+}
+
+func TestDeviceCreateGrantsApprovedClients(t *testing.T) {
+	env := openTestDB(t)
+	ctx := context.Background()
+	devices, clients := NewDeviceRepo(env.db), NewClientRepo(env.db)
+	now := time.Now()
+	approvedID, err := clients.Create(ctx, domain.ClientDevice{
+		FPHash: fmt.Sprintf("%064x", now.UnixNano()+21),
+	}, nil)
+	if err != nil {
+		t.Fatalf("造已放行客户端失败: %v", err)
+	}
+	expectPending := domain.ClientStatusPending
+	if err := clients.SetStatus(ctx, approvedID, &expectPending, domain.ClientStatusApproved, "", 1, now); err != nil {
+		t.Fatalf("放行失败: %v", err)
+	}
+	pendingID, err := clients.Create(ctx, domain.ClientDevice{
+		FPHash: fmt.Sprintf("%064x", now.UnixNano()+22),
+	}, nil)
+	if err != nil {
+		t.Fatalf("造待审核客户端失败: %v", err)
+	}
+	deviceID, err := devices.Create(ctx, domain.Device{
+		Brand: "it-auto", UID: fmt.Sprintf("auto-%d", now.UnixNano()), Status: 1,
+	})
+	if err != nil {
+		t.Fatalf("造设备失败: %v", err)
+	}
+	t.Cleanup(func() {
+		env.db.Unscoped().Where("device_id = ?", deviceID).Delete(&model.ClientDeviceAccess{})
+		env.db.Unscoped().Where("id = ?", deviceID).Delete(&model.Device{})
+		env.db.Unscoped().Where("id IN ?", []uint64{approvedID, pendingID}).Delete(&model.ClientDevice{})
+	})
+	if item := listAccess(t, clients, approvedID)[deviceID]; !item.Authorized {
+		t.Fatalf("已放行客户端应自动获得新设备授权: %+v", item)
+	}
+	if item := listAccess(t, clients, pendingID)[deviceID]; item.Authorized {
+		t.Fatalf("待审核客户端不应自动获得授权: %+v", item)
 	}
 }

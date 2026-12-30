@@ -35,6 +35,14 @@ func (fakeSession) Me(_ context.Context, id uint64) (domain.Admin, error) {
 	return domain.Admin{ID: id, Username: "admin"}, nil
 }
 
+func (fakeSession) UpdateProfile(_ context.Context, id uint64, displayName, _ string) (domain.Admin, error) {
+	return domain.Admin{ID: id, Username: "admin", DisplayName: displayName}, nil
+}
+
+func (fakeSession) ChangePassword(context.Context, uint64, string, string, string, string) error {
+	return nil
+}
+
 func sessionRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	h := handler.NewSessionHandler(fakeSession{}, false)

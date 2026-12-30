@@ -25,7 +25,7 @@ func (f *fakeEnrollService) Enroll(_ context.Context, _ service.EnrollInput) (se
 	return f.enroll, f.err
 }
 
-func (f *fakeEnrollService) Ticket(_ context.Context, _, _ string) (service.TicketResult, error) {
+func (f *fakeEnrollService) Ticket(_ context.Context, _, _, _ string) (service.TicketResult, error) {
 	return f.ticket, f.err
 }
 
@@ -76,10 +76,10 @@ func TestEnrollPending(t *testing.T) {
 // 已放行：同响应带票据与 expiresIn（14 号 M3 第 2 条）。
 func TestEnrollApprovedCarriesTicket(t *testing.T) {
 	svc := &fakeEnrollService{enroll: service.EnrollResult{
-		Status: domain.ClientStatusApproved, ClientID: 12, Token: "tk-abc", ExpiresIn: 900,
+		Status: domain.ClientStatusApproved, ClientID: 12, Token: "tk-abc", ExpiresIn: domain.DefaultTicketTTLSeconds,
 	}}
 	w := postJSON(enrollRouter(svc), "/enroll", `{"fpHash":"`+fp64+`"}`)
-	for _, want := range []string{`"status":"approved"`, `"token":"tk-abc"`, `"expiresIn":900`} {
+	for _, want := range []string{`"status":"approved"`, `"token":"tk-abc"`, `"expiresIn":2592000`} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Fatalf("响应缺 %s：%s", want, w.Body.String())
 		}
@@ -114,23 +114,12 @@ func TestTicketPendingForbidden(t *testing.T) {
 	}
 }
 
-// 续期链超 7 天 → 403 提示重新注册（14 号 M3）。
-func TestTicketChainLimit(t *testing.T) {
-	svc := &fakeEnrollService{ticket: service.TicketResult{
-		Status: domain.ClientStatusApproved, NeedsReenroll: true,
-	}}
-	w := postJSON(enrollRouter(svc), "/tickets", `{"fpHash":"`+fp64+`"}`)
-	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "重新注册") {
-		t.Fatalf("状态码=%d body=%s", w.Code, w.Body.String())
-	}
-}
-
 // 正常取票 → 200 含 token/expiresIn。
 func TestTicketOK(t *testing.T) {
 	svc := &fakeEnrollService{ticket: service.TicketResult{
-		Token: "tk-1", ExpiresIn: 900, Status: domain.ClientStatusApproved,
+		Token: "tk-1", ExpiresIn: domain.DefaultTicketTTLSeconds, Status: domain.ClientStatusApproved,
 	}}
-	w := postJSON(enrollRouter(svc), "/tickets", `{"fpHash":"`+fp64+`"}`)
+	w := postJSON(enrollRouter(svc), "/tickets", `{"fpHash":"`+fp64+`","installHash":"`+fp64+`"}`)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"token":"tk-1"`) {
 		t.Fatalf("状态码=%d body=%s", w.Code, w.Body.String())
 	}

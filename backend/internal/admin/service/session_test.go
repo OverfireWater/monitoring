@@ -19,6 +19,7 @@ type fakeAdminStore struct {
 	revoked     int
 	touched     int
 	revokedHash map[string]bool
+	pwdChanges  int
 }
 
 func (f *fakeAdminStore) GetByUsername(_ context.Context, username string) (domain.Admin, error) {
@@ -80,6 +81,17 @@ func (f *fakeAdminStore) RevokeSession(_ context.Context, hash string, _ time.Ti
 		f.revokedHash = map[string]bool{}
 	}
 	f.revokedHash[hash] = true
+	return nil
+}
+
+func (f *fakeAdminStore) UpdateDisplayName(_ context.Context, _ uint64, displayName string) error {
+	f.admin.DisplayName = displayName
+	return nil
+}
+
+func (f *fakeAdminStore) ChangePassword(_ context.Context, _ uint64, pwdHash, _ string, _ time.Time) error {
+	f.admin.PwdHash = pwdHash
+	f.pwdChanges++
 	return nil
 }
 
@@ -168,5 +180,43 @@ func TestLogoutAndRenew(t *testing.T) {
 	}
 	if err := svc.Logout(context.Background(), 1, "", "ip"); err != nil {
 		t.Fatalf("空令牌登出应忽略: %v", err)
+	}
+}
+
+func TestUpdateProfile(t *testing.T) {
+	store := newAdmin(t, "old-pass-1")
+	svc := adminservice.NewSessionService(&store, &fakeAudit{}, nil)
+	admin, err := svc.UpdateProfile(context.Background(), 1, "  新名字  ", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("修改显示名称失败: %v", err)
+	}
+	if admin.DisplayName != "新名字" || store.admin.DisplayName != "新名字" {
+		t.Fatalf("显示名称未更新: %q", admin.DisplayName)
+	}
+	if _, err := svc.UpdateProfile(context.Background(), 1, "   ", "ip"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("空显示名称应校验失败, err=%v", err)
+	}
+}
+
+func TestChangePassword(t *testing.T) {
+	store := newAdmin(t, "old-pass-1")
+	svc := adminservice.NewSessionService(&store, &fakeAudit{}, nil)
+	if err := svc.ChangePassword(context.Background(), 1, "wrong-old", "new-pass-2", "tok", "ip"); !errors.Is(err, domain.ErrPasswordIncorrect) {
+		t.Fatalf("错误当前口令应拒绝, err=%v", err)
+	}
+	if store.pwdChanges != 0 {
+		t.Fatalf("错误当前口令不应改密")
+	}
+	if err := svc.ChangePassword(context.Background(), 1, "old-pass-1", "short", "tok", "ip"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("过短新口令应校验失败, err=%v", err)
+	}
+	if err := svc.ChangePassword(context.Background(), 1, "old-pass-1", "old-pass-1", "tok", "ip"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("与当前相同的新口令应校验失败, err=%v", err)
+	}
+	if err := svc.ChangePassword(context.Background(), 1, "old-pass-1", "new-pass-2", "tok", "ip"); err != nil {
+		t.Fatalf("修改口令失败: %v", err)
+	}
+	if store.pwdChanges != 1 || !crypto.CheckPassword(store.admin.PwdHash, "new-pass-2") {
+		t.Fatalf("口令哈希未生效")
 	}
 }

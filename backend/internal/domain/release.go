@@ -18,6 +18,8 @@ const (
 	SettingAuditRetention    = "audit.retention_days"
 	EnrollModeReview         = "review"
 	EnrollModeAuto           = "auto"
-	DefaultTicketTTLSeconds  = 900
+	MinTicketTTLSeconds      = 60
+	MaxTicketTTLSeconds      = 365 * 24 * 3600
+	DefaultTicketTTLSeconds  = 30 * 24 * 3600
 	DefaultAuditRetentionDay = 180
 )

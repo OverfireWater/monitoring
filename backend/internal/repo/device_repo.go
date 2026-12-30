@@ -222,7 +222,7 @@ func (r *DeviceRepo) CountByStatus(ctx context.Context) (map[int8]int64, error) 
 	return out, nil
 }
 
-// Create 新增设备并返回主键。
+// Create 新增设备并返回主键；同一事务内自动授予所有已放行客户端访问权。
 func (r *DeviceRepo) Create(ctx context.Context, d domain.Device) (uint64, error) {
 	row := model.Device{
 		Brand:             d.Brand,
@@ -237,7 +237,28 @@ func (r *DeviceRepo) Create(ctx context.Context, d domain.Device) (uint64, error
 		LiveBridgeEnabled: toPtr(boolToInt8(d.LiveBridge)),
 		Status:            toPtr(d.Status),
 	}
-	if err := conn(ctx, r.db).Create(&row).Error; err != nil {
+	err := conn(ctx, r.db).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&row).Error; err != nil {
+			return err
+		}
+		var clientIDs []uint64
+		if err := tx.Model(&model.ClientDevice{}).
+			Where("status = ?", domain.ClientStatusApproved).
+			Pluck("id", &clientIDs).Error; err != nil {
+			return err
+		}
+		if len(clientIDs) == 0 {
+			return nil
+		}
+		rows := make([]model.ClientDeviceAccess, 0, len(clientIDs))
+		for _, clientID := range clientIDs {
+			rows = append(rows, model.ClientDeviceAccess{
+				ClientDeviceID: clientID, DeviceID: row.ID, GrantedAt: time.Now(),
+			})
+		}
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error
+	})
+	if err != nil {
 		return 0, mapErr(err)
 	}
 	return row.ID, nil

@@ -2,11 +2,12 @@ package dto
 
 // EnrollRequest 客户端上报设备信息（指纹为 SHA-256 十六进制，MAC 已掩码）。
 type EnrollRequest struct {
-	FPHash     string `json:"fpHash" binding:"required,len=64,hexadecimal"`
-	Model      string `json:"model" binding:"max=64"`
-	OSVersion  string `json:"osVersion" binding:"max=32"`
-	AppVersion string `json:"appVersion" binding:"max=32"`
-	MACMasked  string `json:"macMasked" binding:"max=32"`
+	FPHash      string `json:"fpHash" binding:"required,len=64,hexadecimal"`
+	InstallHash string `json:"installHash" binding:"omitempty,len=64,hexadecimal"`
+	Model       string `json:"model" binding:"max=64"`
+	OSVersion   string `json:"osVersion" binding:"max=32"`
+	AppVersion  string `json:"appVersion" binding:"max=32"`
+	MACMasked   string `json:"macMasked" binding:"max=32"`
 }
 
 // EnrollResponse 准入状态：pending / approved / disabled。
@@ -22,13 +23,15 @@ type EnrollResponse struct {
 
 // RebindRequest 换绑申请（禁用/待审核页的 6 位一次性码）。
 type RebindRequest struct {
-	FPHash string `json:"fpHash" binding:"required,len=64,hexadecimal"`
-	Code   string `json:"code" binding:"required,len=6,numeric"`
+	FPHash      string `json:"fpHash" binding:"required,len=64,hexadecimal"`
+	InstallHash string `json:"installHash" binding:"omitempty,len=64,hexadecimal"`
+	Code        string `json:"code" binding:"required,len=6,numeric"`
 }
 
 // TicketRequest 用指纹换短期票据。
 type TicketRequest struct {
-	FPHash string `json:"fpHash" binding:"required,len=64,hexadecimal"`
+	FPHash      string `json:"fpHash" binding:"required,len=64,hexadecimal"`
+	InstallHash string `json:"installHash" binding:"omitempty,len=64,hexadecimal"`
 }
 
 // TicketResponse 短期票据（15 分钟）。

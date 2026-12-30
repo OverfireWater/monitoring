@@ -30,8 +30,16 @@
     <el-card shadow="never">
       <template #header>最近审计 5 条</template>
       <el-table :data="data?.recentAudits ?? []" stripe>
-        <el-table-column prop="action" label="动作" min-width="200"></el-table-column>
-        <el-table-column prop="targetId" label="目标" min-width="120"></el-table-column>
+        <el-table-column label="动作" min-width="200">
+          <template #default="{ row }">
+            <el-tooltip :content="row.action" placement="top">
+              <span>{{ formatAuditAction(row.action) }}</span>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column label="目标" min-width="120">
+          <template #default="{ row }">{{ formatAuditTarget(row.targetType, row.targetId) }}</template>
+        </el-table-column>
         <el-table-column label="结果" width="100">
           <template #default="{ row }">
             <el-tag :type="row.result === 1 ? 'success' : 'danger'">{{ row.result === 1 ? '成功' : '失败' }}</el-tag>
@@ -50,6 +58,7 @@
 import {onMounted, ref} from "vue";
 import {getOverview, type OverviewResponse} from "@/api/admin/overview";
 import {errorMessage} from "@/utils/request";
+import {formatAuditAction, formatAuditTarget} from "@/utils/auditDisplay";
 
 const loading = ref(false)
 const err = ref('')

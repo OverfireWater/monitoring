@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -17,7 +16,7 @@ import (
 // EnrollService 准入用例端口。
 type EnrollService interface {
 	Enroll(ctx context.Context, in service.EnrollInput) (service.EnrollResult, error)
-	Ticket(ctx context.Context, fpHash, ip string) (service.TicketResult, error)
+	Ticket(ctx context.Context, fpHash, installHash, ip string) (service.TicketResult, error)
 	RequestRebind(ctx context.Context, in service.RebindInput) error
 }
 
@@ -39,7 +38,7 @@ func (h *EnrollHandler) Enroll(c *gin.Context) {
 		return
 	}
 	res, err := h.svc.Enroll(c.Request.Context(), service.EnrollInput{
-		FPHash: req.FPHash, Model: req.Model, OSVersion: req.OSVersion,
+		FPHash: req.FPHash, InstallHash: req.InstallHash, Model: req.Model, OSVersion: req.OSVersion,
 		AppVersion: req.AppVersion, MACMasked: req.MACMasked, IP: c.ClientIP(),
 	})
 	if err != nil {
@@ -52,29 +51,25 @@ func (h *EnrollHandler) Enroll(c *gin.Context) {
 	}
 	httpapi.OK(c, dto.EnrollResponse{
 		Status: statusText(res.Status), Reason: res.DisabledReason,
-		ClientNo: clientNo(res.ClientID), CreatedAt: timeText(res.CreatedAt),
+		ClientNo: domain.ClientNo(res.ClientID), CreatedAt: timeText(res.CreatedAt),
 		Token: res.Token, ExpiresIn: res.ExpiresIn,
 	})
 }
 
-// Ticket 用指纹换短期票据（仅 approved；续期链超 7 天需重新注册）。
+// Ticket 用身份换票据（仅 approved）。
 func (h *EnrollHandler) Ticket(c *gin.Context) {
 	var req dto.TicketRequest
 	if err := httpapi.BindJSON(c, &req); err != nil {
 		httpapi.BadRequest(c, "参数不合法")
 		return
 	}
-	res, err := h.svc.Ticket(c.Request.Context(), req.FPHash, c.ClientIP())
+	res, err := h.svc.Ticket(c.Request.Context(), req.FPHash, req.InstallHash, c.ClientIP())
 	if err != nil {
 		if err == domain.ErrForbidden {
 			httpapi.Fail(c, http.StatusForbidden, httpapi.CodeClientForbidden, reasonText(res.Status))
 			return
 		}
 		httpapi.FromError(c, httpapi.ScopeClient, err)
-		return
-	}
-	if res.NeedsReenroll {
-		httpapi.Fail(c, http.StatusForbidden, httpapi.CodeClientForbidden, "票据续期已达上限，请重新注册")
 		return
 	}
 	httpapi.MarkAudited(c)
@@ -88,7 +83,7 @@ func (h *EnrollHandler) Rebind(c *gin.Context) {
 		httpapi.BadRequest(c, "参数不合法")
 		return
 	}
-	rebind := service.RebindInput{FPHash: req.FPHash, Code: req.Code}
+	rebind := service.RebindInput{FPHash: req.FPHash, InstallHash: req.InstallHash, Code: req.Code}
 	if err := h.svc.RequestRebind(c.Request.Context(), rebind); err != nil {
 		httpapi.FromError(c, httpapi.ScopeClient, err)
 		return
@@ -118,9 +113,6 @@ func reasonText(status int8) string {
 		return "客户端待审核"
 	}
 }
-
-// clientNo 对外展示的 6 位设备编号（由自增 ID 派生，便于用户口头报出）。
-func clientNo(id uint64) string { return fmt.Sprintf("%06d", id) }
 
 // timeText 把时间格式化成 RFC3339（零值返回空串，前端显示占位符）。
 func timeText(t time.Time) string {

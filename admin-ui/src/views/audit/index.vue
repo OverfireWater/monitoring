@@ -3,10 +3,14 @@
     <template #header>审计（只读）</template>
     <el-form :inline="true" :model="filters" class="filter-form" @submit.prevent>
       <el-form-item label="动作">
-        <el-input v-model="filters.action" placeholder="device.alias.update" clearable></el-input>
+        <el-select v-model="filters.action" placeholder="全部动作" clearable filterable style="width: 220px">
+          <el-option v-for="o in AUDIT_ACTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value"></el-option>
+        </el-select>
       </el-form-item>
       <el-form-item label="目标类型">
-        <el-input v-model="filters.targetType" placeholder="device / client" clearable></el-input>
+        <el-select v-model="filters.targetType" placeholder="全部类型" clearable style="width: 160px">
+          <el-option v-for="o in AUDIT_TARGET_TYPE_OPTIONS" :key="o.value" :label="o.label" :value="o.value"></el-option>
+        </el-select>
       </el-form-item>
       <el-form-item label="起">
         <el-date-picker v-model="filters.from" type="date" value-format="YYYY-MM-DD" placeholder="开始日期"></el-date-picker>
@@ -27,10 +31,16 @@
           {{ ACTORS[row.actorType] ?? row.actorType }}{{ row.actorId ? `#${row.actorId}` : '' }}
         </template>
       </el-table-column>
-      <el-table-column prop="action" label="动作" min-width="180"></el-table-column>
+      <el-table-column label="动作" min-width="200">
+        <template #default="{ row }">
+          <el-tooltip :content="row.action" placement="top">
+            <span>{{ formatAuditAction(row.action) }}</span>
+          </el-tooltip>
+        </template>
+      </el-table-column>
       <el-table-column label="目标" min-width="150">
         <template #default="{ row }">
-          {{ row.targetType }}{{ row.targetId ? `:${row.targetId}` : '' }}
+          {{ formatAuditTarget(row.targetType, row.targetId) }}
         </template>
       </el-table-column>
       <el-table-column label="结果" width="100">
@@ -52,6 +62,12 @@
 import {onMounted, reactive, ref} from "vue";
 import {listAudits, type AuditItem} from "@/api/admin/audit";
 import {errorMessage} from "@/utils/request";
+import {
+  AUDIT_ACTION_OPTIONS,
+  AUDIT_TARGET_TYPE_OPTIONS,
+  formatAuditAction,
+  formatAuditTarget
+} from "@/utils/auditDisplay";
 
 const ACTORS: Record<number, string> = {1: '管理员', 2: '客户端', 3: '系统'}
 

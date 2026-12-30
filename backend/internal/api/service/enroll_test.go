@@ -20,10 +20,7 @@ type fakeEnrollStore struct {
 	conflictOnce bool
 	seenCalls    int
 	ipChanged    bool
-	distinctIPs  int64
-	chainSet     int
-	resetPending int
-	revoked      int
+	bindCalls    int
 }
 
 func (f *fakeEnrollStore) GetByFP(_ context.Context, fp string) (domain.ClientDevice, error) {
@@ -34,10 +31,41 @@ func (f *fakeEnrollStore) GetByFP(_ context.Context, fp string) (domain.ClientDe
 	return c, nil
 }
 
+func (f *fakeEnrollStore) GetByInstallHash(_ context.Context, hash string) (domain.ClientDevice, error) {
+	for _, c := range f.items {
+		if c.InstallHash != nil && *c.InstallHash == hash {
+			return c, nil
+		}
+	}
+	return domain.ClientDevice{}, domain.ErrNotFound
+}
+
+func (f *fakeEnrollStore) BindInstallHash(_ context.Context, id uint64, hash string) error {
+	for key, c := range f.items {
+		if c.ID != id {
+			continue
+		}
+		if c.InstallHash != nil {
+			if *c.InstallHash == hash {
+				return nil
+			}
+			return domain.ErrConflict
+		}
+		h := hash
+		c.InstallHash = &h
+		f.items[key] = c
+		f.bindCalls++
+		return nil
+	}
+	return domain.ErrNotFound
+}
+
 func (f *fakeEnrollStore) Create(_ context.Context, c domain.ClientDevice, _ []byte) (uint64, error) {
 	if f.conflictOnce {
 		f.conflictOnce = false
-		f.items[c.FPHash] = domain.ClientDevice{ID: 55, FPHash: c.FPHash, Status: domain.ClientStatusPending}
+		f.items[c.FPHash] = domain.ClientDevice{
+			ID: 55, FPHash: c.FPHash, InstallHash: c.InstallHash, Status: domain.ClientStatusPending,
+		}
 		return 0, domain.ErrConflict
 	}
 	f.created++
@@ -54,22 +82,6 @@ func (f *fakeEnrollStore) CreateSession(_ context.Context, _ uint64, _ string, _
 func (f *fakeEnrollStore) RecordSeen(_ context.Context, _ uint64, _ []byte, _ time.Time) (bool, error) {
 	f.seenCalls++
 	return f.ipChanged, nil
-}
-
-func (f *fakeEnrollStore) CountDistinctIPsSince(_ context.Context, _ uint64, _ time.Time) (int64, error) {
-	return f.distinctIPs, nil
-}
-
-func (f *fakeEnrollStore) SetTicketChain(_ context.Context, _ uint64, _ time.Time) error {
-	f.chainSet++
-	return nil
-}
-
-// DemoteToPending 现在是单事务方法；fake 里拆成两个计数器，便于断言「状态降级 + 票据吊销」都发生。
-func (f *fakeEnrollStore) DemoteToPending(_ context.Context, _ uint64, _ time.Time) error {
-	f.resetPending++
-	f.revoked++
-	return nil
 }
 
 func TestEnrollNewIsPending(t *testing.T) {
@@ -104,11 +116,12 @@ func TestEnrollApprovedReturnsTicket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("已放行上报失败: %v", err)
 	}
-	if res.Status != domain.ClientStatusApproved || res.Token == "" || res.ExpiresIn != 900 {
-		t.Fatalf("res=%+v（应 approved 且同响应带票据 900s）", res)
+	if res.Status != domain.ClientStatusApproved || res.Token == "" ||
+		res.ExpiresIn != domain.DefaultTicketTTLSeconds {
+		t.Fatalf("res=%+v（应 approved 且同响应带默认票据）", res)
 	}
-	if store.chainSet != 1 || store.sessions != 1 {
-		t.Fatalf("续期链起点=%d 会话=%d（应各 1）", store.chainSet, store.sessions)
+	if store.sessions != 1 {
+		t.Fatalf("会话=%d（应为 1）", store.sessions)
 	}
 }
 
@@ -126,12 +139,10 @@ func TestEnrollReturnsDisabledReason(t *testing.T) {
 	}
 }
 
-func TestEnrollIPChangeToPending(t *testing.T) {
-	// 24h 内第 3 个出口 IP → 转待审核并写审计
+func TestEnrollIPChangeStaysApproved(t *testing.T) {
 	store := &fakeEnrollStore{
-		items:       map[string]domain.ClientDevice{testFP: {ID: 7, FPHash: testFP, Status: domain.ClientStatusApproved}},
-		ipChanged:   true,
-		distinctIPs: 3,
+		items:     map[string]domain.ClientDevice{testFP: {ID: 7, FPHash: testFP, Status: domain.ClientStatusApproved}},
+		ipChanged: true,
 	}
 	audit := &fakeAudit{}
 	svc := apiservice.NewEnrollService(store).WithAudit(audit)
@@ -139,36 +150,17 @@ func TestEnrollIPChangeToPending(t *testing.T) {
 	if err != nil {
 		t.Fatalf("上报失败: %v", err)
 	}
-	if res.Status != domain.ClientStatusPending || store.resetPending != 1 {
-		t.Fatalf("status=%d reset=%d（应 pending/1）", res.Status, store.resetPending)
+	if res.Status != domain.ClientStatusApproved || res.Token == "" {
+		t.Fatalf("res=%+v（换 IP 不应降级）", res)
 	}
-	if res.Token != "" {
-		t.Fatalf("转待审核后不应发票据")
-	}
-	var ipChange, toPending bool
+	var ipChange bool
 	for _, e := range audit.events {
-		switch e.Action {
-		case "client.ip.change":
+		if e.Action == "client.ip.change" {
 			ipChange = true
-		case "client.pending.on_ip_change":
-			toPending = true
 		}
 	}
-	if !ipChange || !toPending {
-		t.Fatalf("审计缺 client.ip.change / client.pending.on_ip_change: %+v", audit.events)
-	}
-}
-
-func TestEnrollIPChangeBelowThreshold(t *testing.T) {
-	store := &fakeEnrollStore{
-		items:       map[string]domain.ClientDevice{testFP: {ID: 7, FPHash: testFP, Status: domain.ClientStatusApproved}},
-		ipChanged:   true,
-		distinctIPs: 2,
-	}
-	svc := apiservice.NewEnrollService(store)
-	res, err := svc.Enroll(context.Background(), apiservice.EnrollInput{FPHash: testFP})
-	if err != nil || res.Status != domain.ClientStatusApproved || store.resetPending != 0 {
-		t.Fatalf("res=%+v reset=%d err=%v（2 个 IP 不应转待审核）", res, store.resetPending, err)
+	if !ipChange {
+		t.Fatalf("审计缺 client.ip.change: %+v", audit.events)
 	}
 }
 
@@ -184,6 +176,10 @@ func TestEnrollValidation(t *testing.T) {
 	_, err := svc.Enroll(context.Background(), apiservice.EnrollInput{FPHash: testFP, Model: longModel})
 	if !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("超长 model 应 ErrValidation")
+	}
+	_, err = svc.Enroll(context.Background(), apiservice.EnrollInput{FPHash: testFP, InstallHash: "zz"})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("非法 installHash 应 ErrValidation")
 	}
 }
 
@@ -227,64 +223,43 @@ func TestRequestRebind(t *testing.T) {
 	}
 }
 
-// 续期链不被重复 enroll 重置：未超 7 天不重开，超 7 天才重开（14 号 M3 / 15 号 N12）。
-func TestEnrollDoesNotResetTicketChain(t *testing.T) {
-	recent := time.Now().Add(-time.Hour)
+// 旧的续期链时间不再影响放行状态。
+func TestEnrollIgnoresOldTicketChain(t *testing.T) {
+	old := time.Now().Add(-30 * 24 * time.Hour)
 	store := &fakeEnrollStore{items: map[string]domain.ClientDevice{
-		testFP: {ID: 7, FPHash: testFP, Status: domain.ClientStatusApproved, TicketChainAt: &recent},
+		testFP: {ID: 7, FPHash: testFP, Status: domain.ClientStatusApproved, TicketChainAt: &old},
 	}}
-	if _, err := apiservice.NewEnrollService(store).Enroll(
-		context.Background(), apiservice.EnrollInput{FPHash: testFP},
-	); err != nil {
-		t.Fatalf("上报失败: %v", err)
-	}
-	if store.chainSet != 0 {
-		t.Fatalf("未超 7 天不应重开续期链，实际 chainSet=%d", store.chainSet)
-	}
-
-	// 超 7 天：不再重开续期链，而是降级待审核 + 吊销票据 + 审计（N-01/N-02）
-	old := time.Now().Add(-domain.TicketChainMaxTTL - time.Hour)
-	store2 := &fakeEnrollStore{items: map[string]domain.ClientDevice{
-		testFP: {ID: 8, FPHash: testFP, Status: domain.ClientStatusApproved, TicketChainAt: &old},
-	}}
-	audit2 := &fakeAudit{}
-	res, err := apiservice.NewEnrollService(store2).WithAudit(audit2).Enroll(
+	res, err := apiservice.NewEnrollService(store).Enroll(
 		context.Background(), apiservice.EnrollInput{FPHash: testFP},
 	)
 	if err != nil {
 		t.Fatalf("上报失败: %v", err)
 	}
-	if res.Status != domain.ClientStatusPending || res.Token != "" {
-		t.Fatalf("超 7 天应回 pending 且不发票据，实际 %+v", res)
-	}
-	if store2.resetPending != 1 || store2.revoked != 1 || store2.chainSet != 0 {
-		t.Fatalf("应降级 1 次、吊销 1 次、不重开链：reset=%d revoked=%d chainSet=%d",
-			store2.resetPending, store2.revoked, store2.chainSet)
-	}
-	found := false
-	for _, e := range audit2.events {
-		if e.Action == "client.ticket.chain_exceeded" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("应写 client.ticket.chain_exceeded 审计: %+v", audit2.events)
+	if res.Status != domain.ClientStatusApproved || res.Token == "" {
+		t.Fatalf("旧续期链不应导致降级，实际 %+v", res)
 	}
 }
 
-// IP 变化转待审核时必须吊销票据（N-02），否则重新放行后旧票复活。
-func TestEnrollIPChangeRevokesSessions(t *testing.T) {
-	store := &fakeEnrollStore{
-		items:       map[string]domain.ClientDevice{testFP: {ID: 7, FPHash: testFP, Status: domain.ClientStatusApproved}},
-		ipChanged:   true,
-		distinctIPs: 3,
+// 新客户端带稳定 installHash：先按旧 fpHash 命中旧记录并绑定，后续换 fpHash 仍命中同一记录。
+func TestEnrollBindsInstallHash(t *testing.T) {
+	const newFP = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	store := &fakeEnrollStore{items: map[string]domain.ClientDevice{
+		testFP: {ID: 7, FPHash: testFP, Status: domain.ClientStatusApproved},
+	}}
+	svc := apiservice.NewEnrollService(store)
+	res, err := svc.Enroll(context.Background(), apiservice.EnrollInput{
+		FPHash: testFP, InstallHash: newFP,
+	})
+	if err != nil || res.Status != domain.ClientStatusApproved || res.Token == "" {
+		t.Fatalf("旧记录绑定失败 res=%+v err=%v", res, err)
 	}
-	if _, err := apiservice.NewEnrollService(store).Enroll(
-		context.Background(), apiservice.EnrollInput{FPHash: testFP},
-	); err != nil {
-		t.Fatalf("上报失败: %v", err)
+	if store.bindCalls != 1 {
+		t.Fatalf("应绑定 install_hash 1 次，实际 %d", store.bindCalls)
 	}
-	if store.resetPending != 1 || store.revoked != 1 {
-		t.Fatalf("应转待审核并吊销会话：reset=%d revoked=%d", store.resetPending, store.revoked)
+	res, err = svc.Enroll(context.Background(), apiservice.EnrollInput{
+		FPHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", InstallHash: newFP,
+	})
+	if err != nil || res.Status != domain.ClientStatusApproved || res.ClientID != 7 {
+		t.Fatalf("换指纹后应按 installHash 命中旧记录 res=%+v err=%v", res, err)
 	}
 }

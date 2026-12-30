@@ -5,13 +5,14 @@ import { ensureFreshTicket } from '../admission'
 import TabBar, { formatClientNo } from './ui'
 
 // 版本号唯一真源是 package.json，由 vite define 注入（当前 1.0.1）。
-const VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '1.0.1'
+const VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '1.0.3'
 
 type Props = {
   clientNo?: string
   refreshing: boolean
   onRefresh: () => void
   onOpenDevices: () => void
+  onOpenAbout: () => void
   onCheckUpdate: () => void
   updateChecking: boolean
 }
@@ -24,7 +25,7 @@ function Chevron() {
   )
 }
 
-export default function My({ clientNo, refreshing, onRefresh, onOpenDevices, onCheckUpdate, updateChecking }: Props) {
+export default function My({ clientNo, refreshing, onRefresh, onOpenDevices, onOpenAbout, onCheckUpdate, updateChecking }: Props) {
   const [count, setCount] = useState<number | null>(null)
 
   useEffect(() => {
@@ -83,7 +84,7 @@ export default function My({ clientNo, refreshing, onRefresh, onOpenDevices, onC
             <span className="v">{refreshing ? '检查中…' : '已放行'}</span>
             <Chevron />
           </button>
-          <div className="me-item">
+          <button type="button" className="me-item" onClick={onOpenAbout}>
             <span className="ic">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="9" />
@@ -93,7 +94,7 @@ export default function My({ clientNo, refreshing, onRefresh, onOpenDevices, onC
             <span className="l">关于</span>
             <span className="v">监控</span>
             <Chevron />
-          </div>
+          </button>
         </div>
       </div>
       <TabBar active="my" onSelect={(t) => { if (t === 'devices') onOpenDevices() }} />

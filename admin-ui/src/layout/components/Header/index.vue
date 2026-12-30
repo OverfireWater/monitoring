@@ -19,6 +19,7 @@ import setting from "./setting/index.vue";
   display: flex;
   align-items: center;
   justify-content: space-between;
+  background-color: #fff;
   border-bottom: 1px solid var(--el-border-color-light);
 
   .layout-header-left {

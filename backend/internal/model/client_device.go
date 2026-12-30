@@ -6,6 +6,7 @@ import "time"
 type ClientDevice struct {
 	ID             uint64     `gorm:"column:id;primaryKey;autoIncrement"`
 	FPHash         string     `gorm:"column:fp_hash;type:char(64)"`
+	InstallHash    *string    `gorm:"column:install_hash;type:char(64)"`
 	Model          string     `gorm:"column:model;type:varchar(64)"`
 	OSVersion      string     `gorm:"column:os_version;type:varchar(32)"`
 	AppVersion     string     `gorm:"column:app_version;type:varchar(32)"`

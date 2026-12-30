@@ -12,6 +12,7 @@
         </span>
     <template #dropdown>
       <el-dropdown-menu>
+        <el-dropdown-item @click="openProfile">个人信息</el-dropdown-item>
         <el-dropdown-item @click="logout">退出登录</el-dropdown-item>
       </el-dropdown-menu>
     </template>
@@ -77,6 +78,9 @@ const init = () => {
 
 // 退出登录
 let $router = useRouter()
+const openProfile = () => {
+  void $router.push('/profile')
+}
 const logout = async () => {
   try {
     await userStore.logout()

@@ -51,6 +51,16 @@ export const menuRoutes: RouteRecordRaw[] = [
             hidden: false,
             icon: 'Setting'
         }
+    },
+    {
+        path: '/profile',
+        name: 'Profile',
+        component: () => import('@/views/profile/index.vue'),
+        meta: {
+            title: '个人信息',
+            hidden: true,
+            icon: 'User'
+        }
     }
 ]
 

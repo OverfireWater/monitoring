@@ -107,11 +107,16 @@ xvfb-run -a wine <setup.exe> /S
 - 缺 `TAURI_SIGNING_PRIVATE_KEY` 时 `tauri build` 会在收尾退出 1（AppImage 已产出但无 `.sig`）。
 - Xvfb 下窗口首次绘制可能延迟到 15–25 s：截图前先确认 `DISPLAY=:99 xwininfo -root -tree` 里出现 `"monitoring"` 窗口。
 
-## APK 更新（Gitee Release，2026-12-29 起）
+## 完整 APK + Web 热更新（2026-12-31 起）
 
-- 版本/发布以 **Gitee 发布仓的 tag + Release** 为准：tag 形如 `v1.2.3`（与 `package.json` 的 `version` 一致），Release 正文 = 更新弹窗的「更新说明」，附件至少一个 `.apk`。`build-number.json` 每次发版 +1 → `versionCode`。
-- 检查：每次 App 冷启动调 `GET {VITE_GITEE_API_BASE|https://gitee.com/api/v5}/repos/{VITE_GITEE_REPO}/releases/latest`（免 token，3s 超时，失败静默）；tag 高于 `__APP_VERSION__` 且带 `.apk` 附件才弹窗。
-- 弹窗：`src/update/UpdateDialog.tsx`，标题「发现新版本 vX.Y.Z」+ Release 正文 + 「下载」「暂不下载」。暂不下载只关本次、下次启动再弹；下载调 `src/systemNative.ts` → Android `SystemNative.openUrl` 打开系统浏览器下载 APK（不做应用内下载/自动安装）。
-- 单设备自动进入实时页会在更新检查/弹窗期间被暂缓，关闭弹窗后再进入；点下载后本次启动不再自动进入。
-- 旧的服务端 `GET /api/v1/updates`、bundle 热更、强制更新、管理端「发布」页与 `app_releases` 表已整体删除（2026-12-29）。
-- 发布流程：本机构建 APK（`VITE_API_BASE`/`VITE_GITEE_REPO`/PPCS/签名环境变量不入库）→ Gitee 发布仓建同名 tag + Release，上传 APK（建议固定名 `[app].apk`）与 `sha256sums.txt` → Release 正文写更新说明。
+- 首版仍发完整 APK；APK 内置 `@capgo/capacitor-updater@7.54.14`（手动模式，`autoUpdate=false`、`statsUrl=''`，不接 Capgo Cloud、不发统计）。
+- 版本分两套：`nativeVersion` = `package.json.version` / `__APP_VERSION__`；`webVersion` = 资源包版本（构建时 `VITE_WEB_VERSION` 注入，默认等于原生版本）。原生改动必须发完整 APK；仅 Web 资源改动才发热更包。
+- 构建期 `VITE_UPDATE_CHANNEL=stable|test`（默认 `stable`）。测试 APK 必须设为 `test`；测试 Release 用 `prerelease=true` + `[TEST]`，stable 构建忽略。
+- 更新检查读取 `GET /repos/{VITE_GITEE_REPO}/releases?page=1&per_page=20`：优先选择 `type=full` 且 `nativeVersion` 更高的 Release；否则选择 `type=hot`、`nativeVersion` 相同且 `webVersion` 更高的 Release。
+- Release 正文包含 `monitoring-update` 代码块（`schema/channel/type/nativeVersion/webVersion/assetName/sha256/notes`）；附件需有对应 APK/zip，另附 `update.json` 与 `sha256sums.txt`。
+- `full`：沿用现有弹窗 → 系统浏览器下载 APK → 用户手动安装；`hot`：静默下载、SHA-256 校验、`next` 排队，切后台或重启生效；坏包未调用 `notifyAppReady` 会在 10 秒后自动回退，失败/校验失败版本会记录并停止重试。
+- 断网重连：Capgo 原生下载器使用 WorkManager 网络约束与 Range 续传；应用在联网/前台/重启时重试未完成版本。下载失败不激活半包。
+- 热更包构建：`VITE_API_BASE=... VITE_UPDATE_CHANNEL=test bash tools/build-hot-bundle.sh <webVersion> <outDir> <assetName>`（可选 `PAD_BYTES` 仅用于断网测试）。
+- 发布/删除：使用仓库外的运维脚本（`GITEE_TOKEN` 只放环境变量，不写仓库、不打印）；测试结束必须删除测试 Release 与 Tag。
+- About 页显示 `v<nativeVersion> · web <webVersion> · build <build>`；客户端 `installHash` 在完整 APK/热更后保持不变，已放行客户端不需要重新放行。
+- 旧的服务端 `GET /api/v1/updates`、强制更新、管理端「发布」页与 `app_releases` 表仍保持下线。

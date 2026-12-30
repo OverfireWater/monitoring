@@ -99,7 +99,7 @@ func validateSetting(key, value string) error {
 	case domain.SettingEnrollMode:
 		return validateEnrollMode(value)
 	case domain.SettingTicketTTL:
-		return validateIntRange(value, 60, 3600)
+		return validateIntRange(value, domain.MinTicketTTLSeconds, domain.MaxTicketTTLSeconds)
 	case domain.SettingAdminLoginRate:
 		return validateLoginRate(value)
 	case domain.SettingAuditRetention:

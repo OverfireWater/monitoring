@@ -26,6 +26,15 @@ func (r *ClientRepo) GetByFP(ctx context.Context, fpHash string) (domain.ClientD
 	return toClientDevice(row), nil
 }
 
+// GetByInstallHash 按安装 ID 哈希取客户端（稳定身份，2026-12-30 起优先使用）。
+func (r *ClientRepo) GetByInstallHash(ctx context.Context, installHash string) (domain.ClientDevice, error) {
+	var row model.ClientDevice
+	if err := conn(ctx, r.db).Where("install_hash = ?", installHash).Take(&row).Error; err != nil {
+		return domain.ClientDevice{}, mapErr(err)
+	}
+	return toClientDevice(row), nil
+}
+
 // GetByID 按主键取客户端。
 func (r *ClientRepo) GetByID(ctx context.Context, id uint64) (domain.ClientDevice, error) {
 	var row model.ClientDevice
@@ -38,8 +47,8 @@ func (r *ClientRepo) GetByID(ctx context.Context, id uint64) (domain.ClientDevic
 // Create 新增待审核客户端。
 func (r *ClientRepo) Create(ctx context.Context, c domain.ClientDevice, firstIP []byte) (uint64, error) {
 	row := model.ClientDevice{
-		FPHash: c.FPHash, Model: c.Model, OSVersion: c.OSVersion, AppVersion: c.AppVersion,
-		MACMasked: c.MACMasked, FirstIP: firstIP, LastIP: firstIP,
+		FPHash: c.FPHash, InstallHash: c.InstallHash, Model: c.Model, OSVersion: c.OSVersion,
+		AppVersion: c.AppVersion, MACMasked: c.MACMasked, FirstIP: firstIP, LastIP: firstIP,
 		Status: domain.ClientStatusPending, Note: c.Note,
 	}
 	// 设备行与首条出口 IP 记录同一事务（review-15e P8：避免「已注册但无 IP 记录」的中间态）
@@ -96,12 +105,6 @@ func (r *ClientRepo) SetStatus(
 	if status == domain.ClientStatusApproved {
 		updates["approved_by"] = adminID
 		updates["approved_at"] = at
-		// 放行即重建 IP 基线：等待审核期间攒的出口 IP 不应计入 24h 漂移（14 号 N-06），
-		// 清空后「放行之后写入的每一行」都精确可数，无需再用 +1s 近似（review-14c P-02）。
-		if err := conn(ctx, r.db).Where("client_device_id = ?", id).
-			Delete(&model.ClientIPLog{}).Error; err != nil {
-			return mapErr(err)
-		}
 	}
 	db := conn(ctx, r.db).Model(&model.ClientDevice{}).Where("id = ?", id)
 	if expect != nil {
@@ -133,34 +136,6 @@ func (r *ClientRepo) ResetToPending(ctx context.Context, id uint64, at time.Time
 		return domain.ErrNotFound
 	}
 	return nil
-}
-
-// DemoteToPending 降级为待审核 + 吊销全部票据，两个 UPDATE 在同一事务内完成。
-// 供 14 号 IP 漂移/续期链超限使用：任一步失败都回滚，避免「状态改了但票据没吊销」（review-14b 新问题 3）。
-func (r *ClientRepo) DemoteToPending(ctx context.Context, id uint64, at time.Time) error {
-	return conn(ctx, r.db).Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&model.ClientDevice{}).Where("id = ?", id).Updates(map[string]any{
-			"status": domain.ClientStatusPending, "disabled_reason": "",
-			"approved_by": nil, "approved_at": nil, "ticket_chain_at": nil, "updated_at": at,
-		})
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			// 并发降级：另一请求已把状态改走，本次 0 行属正常幂等，不是 404（review-14c P-01）
-			var n int64
-			if err := tx.Model(&model.ClientDevice{}).Where("id = ?", id).Count(&n).Error; err != nil {
-				return err
-			}
-			if n == 0 {
-				return domain.ErrNotFound
-			}
-		}
-		return tx.Model(&model.ClientSession{}).
-			Where("client_device_id = ?", id).
-			Where("revoked_at IS NULL").
-			Updates(map[string]any{"revoked_at": at}).Error
-	})
 }
 
 // RevokeSessions 吊销某客户端的全部未吊销票据（禁用时调用，同事务）。
@@ -195,24 +170,6 @@ func (r *ClientRepo) RecordSeen(ctx context.Context, id uint64, ip []byte, at ti
 		return false, mapErr(err)
 	}
 	return true, nil
-}
-
-// CountDistinctIPsSince 统计 since 之后该客户端出现过的不同出口 IP 数量（14 号 D14-3）。
-func (r *ClientRepo) CountDistinctIPsSince(ctx context.Context, id uint64, since time.Time) (int64, error) {
-	var n int64
-	if err := conn(ctx, r.db).Model(&model.ClientIPLog{}).
-		Where("client_device_id = ?", id).
-		Where("seen_at >= ?", since).
-		Distinct("ip").Count(&n).Error; err != nil {
-		return 0, mapErr(err)
-	}
-	return n, nil
-}
-
-// SetTicketChain 启动/重置票据续期链（首次签发时记录起点，14 号 M3）。
-func (r *ClientRepo) SetTicketChain(ctx context.Context, id uint64, at time.Time) error {
-	return conn(ctx, r.db).Model(&model.ClientDevice{}).Where("id = ?", id).
-		Update("ticket_chain_at", at).Error
 }
 
 // CreateSession 为已放行客户端签发短期票据（只存哈希）。
@@ -282,10 +239,32 @@ func (r *ClientRepo) ListDeviceAccess(ctx context.Context, clientID uint64) ([]d
 
 func toClientDevice(row model.ClientDevice) domain.ClientDevice {
 	return domain.ClientDevice{
-		ID: row.ID, FPHash: row.FPHash, Model: row.Model, OSVersion: row.OSVersion,
-		AppVersion: row.AppVersion, MACMasked: row.MACMasked, Status: row.Status,
+		ID: row.ID, FPHash: row.FPHash, InstallHash: row.InstallHash, Model: row.Model,
+		OSVersion: row.OSVersion, AppVersion: row.AppVersion, MACMasked: row.MACMasked, Status: row.Status,
 		DisabledReason: row.DisabledReason, Note: row.Note, ApprovedBy: row.ApprovedBy,
 		ApprovedAt: row.ApprovedAt, TicketChainAt: row.TicketChainAt,
 		LastSeenAt: row.LastSeenAt, CreatedAt: row.CreatedAt,
 	}
+}
+
+// BindInstallHash 把旧客户端记录绑定到稳定安装身份；已绑定同一值视为成功，不同值返回冲突。
+func (r *ClientRepo) BindInstallHash(ctx context.Context, id uint64, installHash string) error {
+	res := conn(ctx, r.db).Model(&model.ClientDevice{}).
+		Where("id = ?", id).
+		Where("install_hash IS NULL").
+		Update("install_hash", installHash)
+	if res.Error != nil {
+		return mapErr(res.Error)
+	}
+	if res.RowsAffected > 0 {
+		return nil
+	}
+	row, err := r.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if row.InstallHash != nil && *row.InstallHash == installHash {
+		return nil
+	}
+	return domain.ErrConflict
 }

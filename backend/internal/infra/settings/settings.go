@@ -57,14 +57,14 @@ func (s *Service) Get(ctx context.Context, key string) (string, error) {
 	return values[key], nil
 }
 
-// TicketTTL 票据有效期（秒 → Duration），不合法时回落 900 秒。
+// TicketTTL 票据有效期（秒 → Duration），不合法时回落默认值。
 func (s *Service) TicketTTL(ctx context.Context) (time.Duration, error) {
 	v, err := s.Get(ctx, domain.SettingTicketTTL)
 	if err != nil {
 		return 0, err
 	}
 	sec, err := strconv.Atoi(v)
-	if err != nil || sec < 60 || sec > 3600 {
+	if err != nil || sec < domain.MinTicketTTLSeconds || sec > domain.MaxTicketTTLSeconds {
 		sec = domain.DefaultTicketTTLSeconds
 	}
 	return time.Duration(sec) * time.Second, nil

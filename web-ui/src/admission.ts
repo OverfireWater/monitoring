@@ -48,10 +48,12 @@ export async function enroll(): Promise<EnrollState> {
   }
 }
 
-// renewTicket 用指纹换新票据（滑动续期；后端 7 天上限后要求重新注册）。
+// renewTicket 用身份换新票据（已放行状态长期有效，票据过期后自动恢复）。
 export async function renewTicket(): Promise<void> {
+  const fp = buildFingerprint()
   const data = await api.post<{ token: string; expiresIn: number }>('tickets', {
-    fpHash: buildFingerprint().fpHash,
+    fpHash: fp.fpHash,
+    installHash: fp.installHash,
   })
   remember(data.token, data.expiresIn)
 }
@@ -75,7 +77,8 @@ export function clearTicket() {
 // requestRebind 生成并提交 6 位一次性申请码（14 号 M7），返回该码供用户口头报给管理员。
 export async function requestRebind(): Promise<string> {
   const code = String(Math.floor(100000 + Math.random() * 900000))
-  await api.post('enroll/rebind', { fpHash: buildFingerprint().fpHash, code })
+  const fp = buildFingerprint()
+  await api.post('enroll/rebind', { fpHash: fp.fpHash, installHash: fp.installHash, code })
   return code
 }
 

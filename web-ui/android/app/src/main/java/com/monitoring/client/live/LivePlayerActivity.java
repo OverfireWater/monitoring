@@ -5,9 +5,11 @@ import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,6 +22,7 @@ import android.text.style.StyleSpan;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -35,7 +38,10 @@ import android.widget.Toast;
 
 import com.monitoring.client.BuildConfig;
 import com.monitoring.client.R;
+import com.monitoring.client.system.SystemBars;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -75,6 +81,8 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     static final String EXTRA_CAN_PTZ = "canPtz";
     /** 多镜头：通道总数（含当前主通道），默认 1。 */
     static final String EXTRA_CHANNEL_COUNT = "channelCount";
+    /** 管理端设备 ID（用于首帧缩略图文件名）；0 表示不缓存。 */
+    static final String EXTRA_DEVICE_ID = "deviceId";
     /** 后端 /api/v1/devices 下发的 devType（机型门控用），缺省为空串。 */
     static final String EXTRA_DEV_TYPE = "devType";
     /** 测试入口：为 true 时不连设备、不解码，直接显示无 HEVC 硬解提示。 */
@@ -112,6 +120,8 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     private volatile boolean unsupportedFlag;
     private volatile boolean firstFrameLogged;
     private volatile long startAtMs;
+    private int deviceId;
+    private boolean thumbCaptured;
     private volatile long firstFrameElapsedMs = -1;
     private boolean errorScheduled;
     private String exitReason;
@@ -233,6 +243,8 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        SystemBars.setupEdgeToEdge(this);
+        SystemBars.setDark(this, true);
 
         did = getIntent().getStringExtra(EXTRA_DID);
         pwd = getIntent().getStringExtra(EXTRA_PWD);
@@ -246,6 +258,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         forceAov = getIntent().getBooleanExtra(EXTRA_FORCE_AOV, false);
         forceZoomProtocol = getIntent().getBooleanExtra(EXTRA_FORCE_ZOOM_PROTOCOL, false);
         channelCount = Math.max(1, getIntent().getIntExtra(EXTRA_CHANNEL_COUNT, 1));
+        deviceId = getIntent().getIntExtra(EXTRA_DEVICE_ID, 0);
         channel = 0;
         SharedPreferences ptzPrefs = getSharedPreferences(PREF_PTZ, MODE_PRIVATE);
         ptzLeftRightMirror = ptzPrefs.getBoolean(KEY_LR_MIRROR, false);
@@ -276,6 +289,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     private void buildRoot() {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
+        SystemBars.applyInsetsPadding(root);
 
         surfaceView = new SurfaceView(this);
         root.addView(surfaceView, new FrameLayout.LayoutParams(
@@ -1698,6 +1712,11 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
                     firstFrameLogged = true;
                     firstFrameElapsedMs = SystemClock.elapsedRealtime() - startAtMs;
                     Log.i(TAG, "first-frame elapsed=" + firstFrameElapsedMs + "ms");
+                    if (deviceId > 0 && channel == 0 && !thumbCaptured && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        thumbCaptured = true;
+                        Handler main = new Handler(Looper.getMainLooper());
+                        main.postDelayed(this::captureThumbnail, 400L);
+                    }
                     runOnUiThread(() -> {
                         if (closed) {
                             return;
@@ -1717,6 +1736,58 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
             Log.e(TAG, "decode failed: " + e);
             unsupportedFlag = true;
             runOnUiThread(() -> onSessionError("解码失败：" + e.getMessage()));
+        }
+    }
+
+    /** 首帧后抓一帧存成缩略图；只在 Android 7.0+ 尝试，失败只记日志，不影响播放。 */
+    private void captureThumbnail() {
+        if (closed || surfaceView == null || surfaceView.getWidth() <= 0 || surfaceView.getHeight() <= 0) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return;
+        }
+        try {
+            Bitmap shot = Bitmap.createBitmap(surfaceView.getWidth(), surfaceView.getHeight(), Bitmap.Config.ARGB_8888);
+            PixelCopy.request(surfaceView, shot, (copyResult) -> {
+                if (copyResult != PixelCopy.SUCCESS) {
+                    Log.w(TAG, "thumbnail PixelCopy failed: " + copyResult);
+                    return;
+                }
+                saveThumbnail(shot);
+            }, new Handler(Looper.getMainLooper()));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "thumbnail capture failed: " + e.getMessage());
+        }
+    }
+
+    private void saveThumbnail(Bitmap shot) {
+        try {
+            int outW = Math.min(shot.getWidth(), 480);
+            int outH = Math.max(1, shot.getHeight() * outW / shot.getWidth());
+            Bitmap scaled = Bitmap.createScaledBitmap(shot, outW, outH, true);
+            File dir = new File(getFilesDir(), "thumbs");
+            if (!dir.exists() && !dir.mkdirs()) {
+                Log.w(TAG, "thumbnail dir create failed");
+                return;
+            }
+            File tmp = new File(dir, deviceId + ".jpg.tmp");
+            File out = new File(dir, deviceId + ".jpg");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                scaled.compress(Bitmap.CompressFormat.JPEG, 80, fos);
+            }
+            if (out.exists() && !out.delete()) {
+                Log.w(TAG, "thumbnail old file delete failed");
+            }
+            if (!tmp.renameTo(out)) {
+                Log.w(TAG, "thumbnail rename failed");
+            }
+            if (scaled != shot) {
+                scaled.recycle();
+            }
+            shot.recycle();
+        } catch (RuntimeException | java.io.IOException e) {
+            Log.w(TAG, "thumbnail save failed: " + e.getMessage());
         }
     }
 

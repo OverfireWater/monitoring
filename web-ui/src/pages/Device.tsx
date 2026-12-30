@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../api/http'
 import { isAuthLost } from '../admission'
 import { nativeLiveAvailable, startNativeLive, stopNativeLive } from '../liveNative'
+import { setSystemBarsTheme } from '../systemNative'
 
 type Props = {
   deviceId: number
@@ -25,6 +26,14 @@ export default function Device({ deviceId, alias, canPtz, devType, channelCount,
   const playing = useRef(false)
   // 每次打开递增；异步返回后不一致说明页面已卸载或被新一次打开取代，不再改状态。
   const seq = useRef(0)
+
+  // 深色实时页：状态栏/导航栏换成浅色图标；离开时恢复浅色页的深色图标。
+  useEffect(() => {
+    void setSystemBarsTheme(true)
+    return () => {
+      void setSystemBarsTheme(false)
+    }
+  }, [])
 
   const open = useCallback(async () => {
     const my = ++seq.current
@@ -63,7 +72,7 @@ export default function Device({ deviceId, alias, canPtz, devType, channelCount,
     if (my !== seq.current) return
     playing.current = true
     try {
-      const result = await startNativeLive({ did: cred.uid, pwd: cred.pwd, alias, canPtz, devType, channelCount })
+      const result = await startNativeLive({ did: cred.uid, pwd: cred.pwd, alias, canPtz, devType, channelCount, deviceId })
       if (my !== seq.current) return
       playing.current = false
       setMessage(result.reason)

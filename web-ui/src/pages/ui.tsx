@@ -1,7 +1,7 @@
 // v2 共享 UI：底部导航与设备编号格式化（设计稿：设备 / 我的 两个 tab）。
 import type { ReactNode } from 'react'
 
-export type HomeTab = 'devices' | 'my'
+export type HomeTab = 'devices' | 'my' | 'about'
 
 type Tab = { key: HomeTab; label: string; icon: ReactNode }
 

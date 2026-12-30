@@ -9,6 +9,16 @@ const config: CapacitorConfig = {
   server: {
     androidScheme: 'http',
   },
+  plugins: {
+    // 手动模式：更新源由应用代码从 Gitee 读取，不接 Capgo Cloud，也不发送统计。
+    CapacitorUpdater: {
+      autoUpdate: false,
+      statsUrl: '',
+      allowModifyUrl: false,
+      resetWhenUpdate: true,
+      appReadyTimeout: 10000,
+    },
+  },
 }
 
 export default config

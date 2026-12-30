@@ -3,6 +3,12 @@
 :root {
   color-scheme: light;
   --bg: #f3f4f6;
+  --page-bg: #f7f8fc;
+  /* 安全区：原生 edge-to-edge 时由 MainActivity 注入 --safe-*；浏览器/非原生回落到 env() */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
   --card: #ffffff;
   --ink: #0b0d12;
   --ink-2: #333a45;
@@ -23,7 +29,7 @@
 html, body, #root { height: 100%; }
 body {
   margin: 0;
-  background: var(--bg);
+  background: var(--page-bg);
   color: var(--ink);
   font: 15px/1.5 "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -31,6 +37,23 @@ body {
   font-variant-numeric: tabular-nums;
   overflow-x: hidden;
 }
+
+/* 页面底：几块放大并重度模糊的彩色圆形，只保留柔和的颜色与边界 */
+body::before {
+  content: "";
+  position: fixed;
+  inset: -22vmax;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 16% 10%, rgba(126, 178, 255, .78) 0, rgba(126, 178, 255, 0) 38%),
+    radial-gradient(circle at 88% 12%, rgba(190, 160, 255, .66) 0, rgba(190, 160, 255, 0) 36%),
+    radial-gradient(circle at 14% 82%, rgba(110, 225, 185, .58) 0, rgba(110, 225, 185, 0) 38%),
+    radial-gradient(circle at 88% 86%, rgba(255, 196, 150, .68) 0, rgba(255, 196, 150, 0) 38%),
+    radial-gradient(circle at 52% 48%, rgba(255, 255, 255, .45) 0, rgba(255, 255, 255, 0) 34%);
+  filter: blur(74px);
+}
+#root { position: relative; z-index: 1; }
 button { font: inherit; color: inherit; cursor: pointer; }
 
 /* 整页：固定占满视口，中间滚动区，底部 tabbar 常驻（360–430 宽不产生横向滚动）。 */
@@ -41,13 +64,30 @@ button { font: inherit; color: inherit; cursor: pointer; }
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--bg);
+  padding: var(--safe-top) var(--safe-right) 0 var(--safe-left);
+  background: transparent;
   color: var(--ink);
 }
 .page.white { background: #fff; }
 .page.dark { background: var(--dark); color: #f2f4f7; }
-.scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 16px; }
-.screen-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 28px; }
+.scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: calc(16px + var(--safe-bottom)); overscroll-behavior-y: contain; }
+
+/* 设备列表下拉刷新：在线/离线统计下方、滚动内容顶部的「水滴」指示器 */
+.ptr {
+  height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; gap: 8px;
+  color: var(--accent); font-size: 12px; font-weight: 600; letter-spacing: .02em;
+  transition: height .18s ease;
+}
+.ptr.pulling { transition: none; }
+.ptr.armed { color: #087a45; }
+.ptr-drop { width: 18px; height: 18px; display: grid; place-items: center; flex: 0 0 18px; }
+.ptr-drop svg { width: 18px; height: 18px; display: block; }
+.ptr.refreshing .ptr-drop { animation: ptr-bounce .7s ease-in-out infinite; }
+@keyframes ptr-bounce {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-3px) scale(1.08); }
+}
+.screen-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: calc(28px + var(--safe-bottom)); }
 
 /* 顶部品牌小字（等待/禁用/启动页） */
 .brand-bar { flex: 0 0 44px; display: flex; align-items: center; gap: 8px; padding: 0 20px; }
@@ -57,6 +97,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 /* appbar：32px 大标题 + 48×48 图标按钮 */
 .appbar { flex: 0 0 56px; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; }
 .appbar.compact { flex-basis: 52px; }
+.appbar.about-top { justify-content: flex-start; gap: 4px; }
 .appbar h1 { margin: 0; font-size: 32px; line-height: 1; font-weight: 800; letter-spacing: -.03em; }
 .iconbtn {
   width: 48px; height: 48px; flex: 0 0 48px; border: 0; padding: 0; background: transparent;
@@ -112,39 +153,35 @@ button { font: inherit; color: inherit; cursor: pointer; }
 /* 设备列表：白色圆角卡 */
 .dev-list { padding: 0 16px; }
 .dev-card {
-  width: 100%; display: flex; gap: 13px; align-items: flex-start; text-align: left;
-  border: 0; padding: 14px; margin-bottom: 10px;
+  width: 100%; display: flex; gap: 14px; align-items: stretch; text-align: left;
+  border: 0; padding: 10px; margin-bottom: 12px;
   background: var(--card); border-radius: 22px; box-shadow: var(--shadow); color: inherit;
 }
 .dev-card:active { transform: scale(.995); }
-.dev-tile {
-  position: relative; width: 50px; height: 50px; flex: 0 0 50px; border-radius: 15px;
-  background: #0d1016; color: #fff; display: grid; place-items: center;
+.dev-thumb {
+  position: relative; width: 118px; height: 82px; flex: 0 0 118px; border-radius: 16px;
+  overflow: hidden; background: linear-gradient(135deg, #0d1016, #27303d); color: #fff;
+  display: grid; place-items: center;
 }
-.dev-tile svg { width: 26px; height: 26px; }
-.dev-tile .sdot {
-  position: absolute; right: 6px; bottom: 6px; width: 9px; height: 9px; border-radius: 50%;
-  border: 2px solid #0d1016; background: var(--green); box-shadow: 0 0 0 3px rgba(18, 183, 106, .18);
+.dev-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.dev-thumb svg { width: 28px; height: 28px; }
+.dev-thumb .sdot {
+  position: absolute; right: 8px; bottom: 8px; width: 9px; height: 9px; border-radius: 50%;
+  border: 2px solid rgba(13, 16, 22, .85); background: var(--green); box-shadow: 0 0 0 3px rgba(18, 183, 106, .18);
 }
-.dev-card.offline .dev-tile { background: #eceef2; color: #8a93a1; }
-.dev-card.offline .dev-tile .sdot { background: #aab2bf; box-shadow: none; }
-.dev-main { flex: 1; min-width: 0; text-align: left; }
-.dev-top { display: flex; align-items: center; gap: 8px; }
-.dev-name { flex: 1; min-width: 0; font-size: 24px; line-height: 1.1; font-weight: 700; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.dev-card.offline .dev-thumb { background: #eceef2; color: #8a93a1; }
+.dev-card.offline .dev-thumb .sdot { background: #aab2bf; box-shadow: none; }
+.dev-main { flex: 1; min-width: 0; display: flex; align-items: center; text-align: left; }
+.dev-top { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 10px; }
+.dev-name { flex: 1; min-width: 0; font-size: 22px; line-height: 1.1; font-weight: 700; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dev-status { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; font-size: 13px; font-weight: 600; color: #087a45; white-space: nowrap; }
 .dev-card.offline .dev-status { color: #667085; }
 .dev-status .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.dev-caps { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-.cap { font-size: 12px; line-height: 1; padding: 5px 8px; border-radius: 8px; background: #f1f3f7; color: #4a5260; font-weight: 500; }
-.cap.blue { background: var(--accent-soft); color: #0056d6; }
-.dev-meta { display: block; font-size: 12px; color: var(--muted); margin-top: 7px; }
-.dev-chev { align-self: center; flex: 0 0 18px; color: #b7bec9; display: grid; place-items: center; }
-.dev-chev svg { width: 18px; height: 18px; display: block; }
 
 /* 底部 tabbar：设备 / 我的 */
 .tabbar {
-  flex: 0 0 62px; display: flex; background: rgba(255, 255, 255, .92);
-  border-top: 1px solid var(--line); padding-bottom: 6px;
+  flex: 0 0 calc(62px + var(--safe-bottom)); display: flex; background: rgba(255, 255, 255, .92);
+  border-top: 1px solid var(--line); padding-bottom: calc(6px + var(--safe-bottom));
 }
 .tabbar button {
   flex: 1; border: 0; background: transparent; padding: 0;
@@ -211,6 +248,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .page.dark .iconbtn:active { background: rgba(255, 255, 255, .08); }
 .dark-body {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 24px 32px;
+  padding-bottom: calc(32px + var(--safe-bottom));
   display: flex; flex-direction: column; justify-content: center; gap: 16px;
 }
 .dark-body .center-box { padding: 0; }
@@ -220,7 +258,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* 启动更新弹窗（Gitee Release）：遮罩 + 白色卡片 + 更新说明 + 下载/暂不下载 */
 .update-mask {
-  position: fixed; inset: 0; z-index: 1000; padding: 20px;
+  position: fixed; inset: 0; z-index: 1000;
+  padding: calc(20px + var(--safe-top)) 20px calc(20px + var(--safe-bottom));
   background: rgba(7, 8, 10, .5);
   display: flex; align-items: center; justify-content: center;
 }
@@ -248,7 +287,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* 手动检查更新结果提示（已是最新/失败） */
 .update-toast {
-  position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom)); z-index: 1100;
+  position: fixed; left: 50%; bottom: calc(86px + var(--safe-bottom)); z-index: 1100;
   transform: translateX(-50%);
   max-width: calc(100vw - 48px);
   padding: 10px 16px; border-radius: 999px;
@@ -256,3 +295,26 @@ button { font: inherit; color: inherit; cursor: pointer; }
   font-size: 13px; line-height: 1.4; text-align: center;
   pointer-events: none;
 }
+
+/* 关于页 */
+.about-scroll { padding: 4px 16px calc(28px + var(--safe-bottom)); }
+.about-hero { display: flex; align-items: center; gap: 14px; padding: 8px 4px 18px; }
+.about-logo { width: 58px; height: 58px; border-radius: 16px; box-shadow: var(--shadow); display: block; }
+.about-name { font-size: 28px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
+.about-version { color: var(--muted); font-size: 13px; margin-top: 3px; }
+.about-card {
+  background: rgba(255, 255, 255, .93); border-radius: 20px; padding: 16px; margin-bottom: 12px;
+  box-shadow: var(--shadow); backdrop-filter: blur(6px);
+}
+.about-card h2 { margin: 0 0 8px; font-size: 15px; font-weight: 700; }
+.about-card p { margin: 0; font-size: 13px; line-height: 1.7; color: var(--ink-2); }
+.about-card p + p { margin-top: 8px; }
+.about-links { margin-top: 10px; border-top: 1px solid var(--line); }
+.about-link {
+  width: 100%; border: 0; background: transparent; display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink); text-align: left;
+}
+.about-link:last-child { border-bottom: 0; }
+.about-link svg { width: 16px; height: 16px; color: #b7bec9; flex: 0 0 16px; }
+.about-error { color: var(--red); margin: 8px 0 0; font-size: 12px; }
+.about-foot { text-align: center; color: var(--muted); font-size: 12px; margin: 18px 0 0; }

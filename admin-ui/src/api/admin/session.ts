@@ -25,3 +25,8 @@ export const login = (data: LoginRequest) => http.post<LoginResponse>('/sessions
 export const logout = () => http.post<{ loggedOut: boolean }>('/sessions/logout')
 
 export const getMe = () => http.get<MeResponse>('/me')
+
+export const updateProfile = (data: { displayName: string }) => http.patch<MeResponse>('/me', data)
+
+export const changePassword = (data: { currentPassword: string; newPassword: string }) =>
+    http.put<{ changed: boolean }>('/me/password', data)

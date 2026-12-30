@@ -95,7 +95,8 @@ func toClientItem(c domain.ClientDevice) dto.ClientItem {
 		fp = fp[:8]
 	}
 	return dto.ClientItem{
-		ID: c.ID, FPShort: fp, Model: c.Model, OSVersion: c.OSVersion, AppVersion: c.AppVersion,
+		ID: c.ID, ClientNo: domain.ClientNo(c.ID), FPShort: fp,
+		Model: c.Model, OSVersion: c.OSVersion, AppVersion: c.AppVersion,
 		MACMasked: c.MACMasked, Status: c.Status, DisabledReason: c.DisabledReason,
 		ApprovedAt: c.ApprovedAt, LastSeenAt: c.LastSeenAt, CreatedAt: c.CreatedAt,
 	}

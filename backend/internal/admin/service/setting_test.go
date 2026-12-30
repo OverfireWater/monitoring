@@ -96,7 +96,7 @@ func TestSettingUpdateValidation(t *testing.T) {
 		{"unknown.key": "1"},
 		{domain.SettingEnrollMode: "auto-all"},
 		{domain.SettingTicketTTL: "10"},
-		{domain.SettingTicketTTL: "7200"},
+		{domain.SettingTicketTTL: "31536001"},
 		{domain.SettingTicketTTL: "abc"},
 		{domain.SettingAdminLoginRate: "10"},
 		{domain.SettingAdminLoginRate: "0/600"},

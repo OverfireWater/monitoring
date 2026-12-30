@@ -17,8 +17,9 @@ var (
 
 // RebindInput 换绑申请（禁用/待审核页的 6 位一次性码）。
 type RebindInput struct {
-	FPHash string
-	Code   string
+	FPHash      string
+	InstallHash string
+	Code        string
 }
 
 // RequestRebind 记录换绑申请：不改变准入状态，只写审计供管理员定位记录（14 号 M7）。
@@ -26,7 +27,10 @@ func (s *EnrollService) RequestRebind(ctx context.Context, in RebindInput) error
 	if !fpPattern.MatchString(in.FPHash) || !rebindCodePattern.MatchString(in.Code) {
 		return domain.ErrValidation
 	}
-	client, err := s.store.GetByFP(ctx, in.FPHash)
+	if in.InstallHash != "" && !fpPattern.MatchString(in.InstallHash) {
+		return domain.ErrValidation
+	}
+	client, err := s.resolveClient(ctx, in.FPHash, in.InstallHash)
 	if err != nil {
 		if err == domain.ErrNotFound {
 			return domain.ErrForbidden
@@ -59,6 +63,9 @@ func (s *EnrollService) writeAudit(ctx context.Context, clientID uint64, action 
 
 func validateEnrollInput(in EnrollInput) error {
 	if !fpPattern.MatchString(in.FPHash) {
+		return domain.ErrValidation
+	}
+	if in.InstallHash != "" && !fpPattern.MatchString(in.InstallHash) {
 		return domain.ErrValidation
 	}
 	checks := []struct {

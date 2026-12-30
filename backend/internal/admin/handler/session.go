@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"monitoring/backend/internal/admin/dto"
+	"monitoring/backend/internal/domain"
 	"monitoring/backend/internal/httpapi"
 )
 
@@ -68,4 +70,42 @@ func (h *SessionHandler) Me(c *gin.Context) {
 		return
 	}
 	httpapi.OK(c, dto.MeResponse{AdminID: admin.ID, Username: admin.Username, DisplayName: admin.DisplayName})
+}
+
+// UpdateProfile 修改当前管理员显示名称。
+func (h *SessionHandler) UpdateProfile(c *gin.Context) {
+	var req dto.ProfileUpdateRequest
+	if err := httpapi.BindJSON(c, &req); err != nil {
+		httpapi.BadRequest(c, "参数不合法")
+		return
+	}
+	admin, err := h.svc.UpdateProfile(c.Request.Context(), c.GetUint64("adminID"), req.DisplayName, c.ClientIP())
+	if err != nil {
+		httpapi.FromError(c, httpapi.ScopeAdmin, err)
+		return
+	}
+	httpapi.MarkAudited(c)
+	httpapi.OK(c, dto.MeResponse{AdminID: admin.ID, Username: admin.Username, DisplayName: admin.DisplayName})
+}
+
+// ChangePassword 修改当前管理员口令；成功后保留当前会话、吊销其他会话。
+func (h *SessionHandler) ChangePassword(c *gin.Context) {
+	var req dto.PasswordChangeRequest
+	if err := httpapi.BindJSON(c, &req); err != nil {
+		httpapi.BadRequest(c, "参数不合法")
+		return
+	}
+	token, _ := c.Cookie(httpapi.AdminCookieName)
+	err := h.svc.ChangePassword(
+		c.Request.Context(), c.GetUint64("adminID"), req.CurrentPassword, req.NewPassword, token, c.ClientIP(),
+	)
+	if err != nil {
+		if errors.Is(err, domain.ErrPasswordIncorrect) {
+			httpapi.MarkAudited(c) // 服务已写失败审计
+		}
+		httpapi.FromError(c, httpapi.ScopeAdmin, err)
+		return
+	}
+	httpapi.MarkAudited(c)
+	httpapi.OK(c, gin.H{"changed": true})
 }

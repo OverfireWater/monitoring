@@ -145,7 +145,7 @@ func printNextSteps(id uint64, hasPwd bool) {
 	fmt.Printf("已新增设备 id=%d（口令未打印）\n", id)
 	fmt.Println("后续步骤：")
 	fmt.Println("  1. 管理端放行客户端（POST /admin/v1/clients/:id/approve 或管理页面）")
-	fmt.Println("  2. 已放行的客户端需「解绑 → 重新放行」才会获得该设备授权")
+	fmt.Println("  2. 已放行的客户端会自动获得该设备授权，无需逐台操作")
 	if !hasPwd {
 		fmt.Printf("  3. 尚未配置取流凭据：用 cmd/device-pwd -id %d 从 stdin 写入设备口令\n", id)
 	}

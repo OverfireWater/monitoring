@@ -80,6 +80,7 @@ func toDeviceItem(d domain.Device) dto.DeviceItem {
 		DevType:           d.DevType,
 		ConnectMode:       d.ConnectMode,
 		Capabilities:      d.Capabilities,
+		CapabilityNames:   domain.CapabilityNames(d.Capabilities),
 		ChannelCount:      d.ChannelCount,
 		PTZEnabled:        d.PTZEnabled,
 		LiveBridgeEnabled: d.LiveBridge,

@@ -66,10 +66,10 @@ func groupMiddleware(d Deps) []gin.HandlerFunc {
 	return fns
 }
 
-// enrollBudget 准入/取票路由的 SQL 预算。默认 5 不够：最重路径（已放行 + 出口 IP 变化 + 首次建链）实测 10 条：
+// enrollBudget 准入/取票路由的 SQL 预算。默认 5 不够：最重路径（旧记录绑定 + 出口 IP 变化）约 9 条：
 //
-//	GetByFP 1 + RecordSeen(SELECT+UPDATE) 2 + ip_log INSERT 1 + CountDistinctIPs 1 +
-//	读 settings 的票据 TTL 1 + SetTicketChain 1 + CreateSession 1 +
+//	GetByInstallHash 1 + GetByFP 1 + BindInstallHash 1 + RecordSeen(SELECT+UPDATE) 2 +
+//	ip_log INSERT 1 + 读 settings 的票据 TTL 1 + CreateSession 1 +
 //	审计 client.ip.change 1 + 审计 client.ticket.issue 1 = 10
 //
 // （中间件通用审计已由 handler 的 MarkAudited 抑制，不再计入。）

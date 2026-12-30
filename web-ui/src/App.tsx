@@ -7,9 +7,23 @@ import Pending from './pages/Pending'
 import Disabled from './pages/Disabled'
 import Devices from './pages/Devices'
 import My from './pages/My'
+import About from './pages/About'
 import type { HomeTab } from './pages/ui'
 import UpdateDialog from './update/UpdateDialog'
-import { checkForUpdateOnce, checkForUpdateOutcome, updateCheckEnabled, type UpdateRelease } from './update/gitee'
+import {
+  checkForUpdateOnce,
+  checkForUpdateOutcome,
+  updateChannel,
+  updateCheckEnabled,
+  type UpdateRelease,
+} from './update/gitee'
+import {
+  currentHotState,
+  downloadHotUpdate,
+  isHotVersionBlocked,
+  notifyAppReadyOnce,
+  retryPendingHotUpdate,
+} from './update/hot'
 import { openExternalUrl } from './systemNative'
 
 // 等待/禁用页每 30 秒自动轮询一次状态（14 号 D14-6 方向 A：不做推送）。
@@ -22,6 +36,7 @@ export default function App() {
   // approved 后底部 tab 的容器状态：设备列表 / 我的（v2 设计稿）。
   const [tab, setTab] = useState<HomeTab>('devices')
   const polling = useRef(false)
+  const lastHotCheck = useRef(0)
 
   // APK 更新：每次冷启动查一次 Gitee 最新 Release（tag 管理版本，正文即更新说明）。
   const [update, setUpdate] = useState<UpdateRelease | null>(null)
@@ -50,15 +65,25 @@ export default function App() {
     void refresh()
   }, [refresh])
 
-  // 更新检查：每次冷启动一次；失败静默、不阻塞首屏。
+  // 确认当前 Web 资源已成功渲染；未确认的坏包由 Capgo 在 appReadyTimeout 后回退。
+  useEffect(() => {
+    void notifyAppReadyOnce()
+  }, [])
+
+  // 更新检查：每次冷启动一次；full 弹窗，hot 静默下载；失败静默、不阻塞首屏。
   useEffect(() => {
     if (!updateCheckEnabled()) return
     let alive = true
-    void checkForUpdateOnce(__APP_VERSION__)
+    void notifyAppReadyOnce()
+      .then(() => currentHotState())
+      .then((s) => checkForUpdateOnce(__APP_VERSION__, s.webVersion, updateChannel()))
       .then((r) => {
-        if (alive && r) {
+        if (!alive || !r) return
+        if (r.kind === 'full') {
           setUpdate(r)
           setUpdateOpen(true)
+        } else if (!isHotVersionBlocked(r.webVersion)) {
+          void downloadHotUpdate(r)
         }
       })
       .finally(() => {
@@ -66,6 +91,39 @@ export default function App() {
       })
     return () => {
       alive = false
+    }
+  }, [])
+
+  // 前台恢复/联网后检查热更并重试未完成下载；每 6 小时最多检查一次。
+  useEffect(() => {
+    if (!updateCheckEnabled()) return
+    const checkHot = () => {
+      const now = Date.now()
+      if (now - lastHotCheck.current < 6 * 60 * 60 * 1000) return
+      lastHotCheck.current = now
+      void currentHotState()
+        .then((s) => checkForUpdateOutcome(__APP_VERSION__, s.webVersion, updateChannel()))
+        .then(({release}) => {
+          if (release?.kind === 'hot' && !isHotVersionBlocked(release.webVersion)) {
+            void downloadHotUpdate(release)
+          }
+        })
+        .catch((e) => console.warn('hot update check failed:', e instanceof Error ? e.message : e))
+    }
+    const onOnline = () => {
+      void retryPendingHotUpdate()
+      checkHot()
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') checkHot()
+    }
+    window.addEventListener('online', onOnline)
+    document.addEventListener('visibilitychange', onVisible)
+    const timer = window.setInterval(checkHot, 6 * 60 * 60 * 1000)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.clearInterval(timer)
     }
   }, [])
 
@@ -109,18 +167,31 @@ export default function App() {
     [],
   )
 
-  // 「我的」页手动检查：有更新弹窗；否则提示已是最新/检查失败。
+  // 「我的」页手动检查：full 弹窗；hot 静默排队；否则提示已是最新/检查失败。
   const checkUpdateNow = useCallback(() => {
     if (updateChecking) return
     setUpdateChecking(true)
-    void checkForUpdateOutcome(__APP_VERSION__)
+    void currentHotState()
+      .then((s) => checkForUpdateOutcome(__APP_VERSION__, s.webVersion, updateChannel()))
       .then(({release, failed}) => {
-        if (release) {
+        if (!release) {
+          showNotice(failed ? '检查更新失败，请稍后重试' : '当前已是最新版本')
+          return
+        }
+        if (release.kind === 'full') {
           setUpdate(release)
           setUpdateOpen(true)
-        } else {
-          showNotice(failed ? '检查更新失败，请稍后重试' : '当前已是最新版本')
+          return
         }
+        if (isHotVersionBlocked(release.webVersion)) {
+          showNotice('当前已是最新版本')
+          return
+        }
+        void downloadHotUpdate(release).then((result) => {
+          if (result === 'staged') showNotice('更新已下载，下次启动生效')
+          else if (result === 'already') showNotice('当前已是最新版本')
+          else if (result === 'failed') showNotice('更新下载失败，将在联网后重试')
+        })
       })
       .finally(() => setUpdateChecking(false))
   }, [updateChecking, showNotice])
@@ -179,6 +250,8 @@ export default function App() {
         refreshing={refreshing}
       />
     )
+  } else if (tab === 'about') {
+    content = <About onBack={() => setTab('my')} />
   } else if (tab === 'my') {
     content = (
       <My
@@ -186,6 +259,7 @@ export default function App() {
         refreshing={refreshing}
         onRefresh={() => void refresh()}
         onOpenDevices={() => setTab('devices')}
+        onOpenAbout={() => setTab('about')}
         onCheckUpdate={checkUpdateNow}
         updateChecking={updateChecking}
       />

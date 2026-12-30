@@ -32,6 +32,7 @@ public class LiveNativePlugin extends Plugin {
         if (channelCount < 1) {
             channelCount = 1;
         }
+        int deviceId = call.getInt("deviceId", 0);
 
         // 已有未完成的 start：结束旧播放页并以 superseded resolve 旧 Promise，避免 Promise 悬挂
         if (pendingStart != null) {
@@ -54,6 +55,7 @@ public class LiveNativePlugin extends Plugin {
         intent.putExtra(LivePlayerActivity.EXTRA_FORCE_AOV, forceAov);
         intent.putExtra(LivePlayerActivity.EXTRA_FORCE_ZOOM_PROTOCOL, forceZoomProtocol);
         intent.putExtra(LivePlayerActivity.EXTRA_CHANNEL_COUNT, channelCount);
+        intent.putExtra(LivePlayerActivity.EXTRA_DEVICE_ID, deviceId);
         getContext().startActivity(intent);
     }
 
@@ -71,6 +73,35 @@ public class LiveNativePlugin extends Plugin {
         int ret = LivePlayerActivity.sendPtzFromPlugin(action, speed);
         JSObject result = new JSObject();
         result.put("ok", ret >= 0);
+        call.resolve(result);
+    }
+
+    /** 读取播放页缓存的首帧缩略图；没有则 dataUrl=null。 */
+    @PluginMethod
+    public void getThumbnail(PluginCall call) {
+        int deviceId = call.getInt("deviceId", 0);
+        if (deviceId <= 0) {
+            call.reject("deviceId 不合法");
+            return;
+        }
+        JSObject result = new JSObject();
+        result.put("dataUrl", null);
+        java.io.File file = new java.io.File(getContext().getFilesDir(), "thumbs/" + deviceId + ".jpg");
+        if (file.isFile() && file.length() > 0) {
+            try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = in.read(chunk)) > 0) {
+                    buf.write(chunk, 0, n);
+                }
+                result.put("dataUrl", "data:image/jpeg;base64,"
+                        + android.util.Base64.encodeToString(buf.toByteArray(), android.util.Base64.NO_WRAP));
+            } catch (java.io.IOException e) {
+                call.reject("读取缩略图失败", e);
+                return;
+            }
+        }
         call.resolve(result);
     }
 

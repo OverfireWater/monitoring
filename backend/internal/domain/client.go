@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // 客户端准入状态（14 号：全端人工审核）。
 const (
@@ -9,10 +12,14 @@ const (
 	ClientStatusDisabled int8 = 2
 )
 
+// ClientNo 对外展示的 6 位设备编号（由自增 ID 派生，客户端与管理端共用同一口径）。
+func ClientNo(id uint64) string { return fmt.Sprintf("%06d", id) }
+
 // ClientDevice 客户端设备（指纹哈希 + 准入状态）。
 type ClientDevice struct {
 	ID             uint64
 	FPHash         string
+	InstallHash    *string
 	Model          string
 	OSVersion      string
 	AppVersion     string
@@ -35,6 +42,3 @@ type DeviceAccess struct {
 	Authorized bool
 	GrantedAt  *time.Time
 }
-
-// TicketChainMaxTTL 票据续期链的绝对上限（14 号 M3：滑动续期最长 7 天）。
-const TicketChainMaxTTL = 7 * 24 * time.Hour

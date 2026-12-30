@@ -53,6 +53,39 @@ func (r *AdminRepo) GetByID(ctx context.Context, id uint64) (domain.Admin, error
 	return toAdmin(row), nil
 }
 
+// UpdateDisplayName 修改管理员显示名称。
+func (r *AdminRepo) UpdateDisplayName(ctx context.Context, id uint64, displayName string) error {
+	res := conn(ctx, r.db).Model(&model.Admin{}).Where("id = ?", id).Update("display_name", displayName)
+	if res.Error != nil {
+		return mapErr(res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// ChangePassword 更新口令哈希并吊销该管理员的其他会话（保留当前会话）。
+func (r *AdminRepo) ChangePassword(ctx context.Context, adminID uint64, pwdHash, keepTokenHash string, at time.Time) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.Admin{}).Where("id = ?", adminID).Update("pwd_hash", pwdHash)
+		if res.Error != nil {
+			return mapErr(res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return domain.ErrNotFound
+		}
+		q := tx.Model(&model.AdminSession{}).Where("admin_id = ?", adminID).Where("revoked_at IS NULL")
+		if keepTokenHash != "" {
+			q = q.Where("token_hash <> ?", keepTokenHash)
+		}
+		if err := q.Updates(map[string]any{"revoked_at": at}).Error; err != nil {
+			return mapErr(err)
+		}
+		return nil
+	})
+}
+
 // UpdateLoginSuccess 登录成功：清零失败计数、写登录时间与 IP。
 func (r *AdminRepo) UpdateLoginSuccess(ctx context.Context, id uint64, ip []byte, at time.Time) error {
 	return conn(ctx, r.db).Model(&model.Admin{}).Where("id = ?", id).Updates(map[string]any{

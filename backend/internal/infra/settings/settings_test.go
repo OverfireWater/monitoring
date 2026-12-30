@@ -47,11 +47,11 @@ func TestTicketTTLAndCache(t *testing.T) {
 }
 
 func TestTicketTTLFallback(t *testing.T) {
-	for _, raw := range []string{"", "abc", "10", "99999"} {
+	for _, raw := range []string{"", "abc", "10", "31536001"} {
 		svc := settings.NewService(&fakeStore{values: map[string]string{domain.SettingTicketTTL: raw}})
 		ttl, err := svc.TicketTTL(context.Background())
-		if err != nil || ttl != 900*time.Second {
-			t.Fatalf("非法值 %q 应回落 900s，实际 %v err=%v", raw, ttl, err)
+		if err != nil || ttl != time.Duration(domain.DefaultTicketTTLSeconds)*time.Second {
+			t.Fatalf("非法值 %q 应回落默认值，实际 %v err=%v", raw, ttl, err)
 		}
 	}
 }

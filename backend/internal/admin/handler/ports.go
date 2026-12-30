@@ -19,6 +19,8 @@ type SessionService interface {
 	Login(ctx context.Context, username, password, ip, ua string) (service.LoginResult, error)
 	Logout(ctx context.Context, adminID uint64, token, ip string) error
 	Me(ctx context.Context, adminID uint64) (domain.Admin, error)
+	UpdateProfile(ctx context.Context, adminID uint64, displayName, ip string) (domain.Admin, error)
+	ChangePassword(ctx context.Context, adminID uint64, currentPassword, newPassword, token, ip string) error
 }
 
 // ClientService 客户端准入端口。

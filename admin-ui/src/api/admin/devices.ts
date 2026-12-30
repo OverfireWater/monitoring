@@ -9,6 +9,7 @@ export interface DeviceItem {
     devType: string
     connectMode: string
     capabilities: number
+    capabilityNames: string[]
     channelCount: number
     ptzEnabled: boolean
     liveBridgeEnabled: boolean

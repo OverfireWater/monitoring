@@ -9,23 +9,22 @@ import (
 	"monitoring/backend/internal/domain"
 )
 
-// TicketTTL 默认票据有效期（13 号 D13-4：15 分钟；可被 15 号设置项覆盖）。
-const TicketTTL = 15 * time.Minute
-
-// TicketResult 票据结果；NeedsReenroll 表示续期链已超 7 天，须重新注册。
+// TicketResult 票据结果。
 type TicketResult struct {
-	Token         string
-	ExpiresIn     int
-	Status        int8
-	NeedsReenroll bool
+	Token     string
+	ExpiresIn int
+	Status    int8
 }
 
-// Ticket 用指纹换短期票据：只有 approved 才能取到；续期链上限 7 天（14 号 M3）。
-func (s *EnrollService) Ticket(ctx context.Context, fpHash, ip string) (TicketResult, error) {
+// Ticket 用身份换票据：只有 approved 才能取到；已放行状态长期有效。
+func (s *EnrollService) Ticket(ctx context.Context, fpHash, installHash, ip string) (TicketResult, error) {
 	if !fpPattern.MatchString(fpHash) {
 		return TicketResult{}, domain.ErrValidation
 	}
-	client, err := s.store.GetByFP(ctx, fpHash)
+	if installHash != "" && !fpPattern.MatchString(installHash) {
+		return TicketResult{}, domain.ErrValidation
+	}
+	client, err := s.resolveClient(ctx, fpHash, installHash)
 	if err != nil {
 		if err == domain.ErrNotFound {
 			return TicketResult{}, domain.ErrForbidden
@@ -36,14 +35,6 @@ func (s *EnrollService) Ticket(ctx context.Context, fpHash, ip string) (TicketRe
 		return TicketResult{Status: client.Status}, domain.ErrForbidden
 	}
 	now := s.now()
-	if client.TicketChainAt != nil && now.Sub(*client.TicketChainAt) >= domain.TicketChainMaxTTL {
-		return TicketResult{Status: client.Status, NeedsReenroll: true}, nil
-	}
-	if client.TicketChainAt == nil {
-		if err := s.store.SetTicketChain(ctx, client.ID, now); err != nil {
-			return TicketResult{}, err
-		}
-	}
 	return s.issueTicket(ctx, client, ip, now)
 }
 
@@ -55,7 +46,7 @@ func (s *EnrollService) issueTicket(
 	if err != nil {
 		return TicketResult{}, err
 	}
-	ttl := TicketTTL
+	ttl := time.Duration(domain.DefaultTicketTTLSeconds) * time.Second
 	if s.cfg != nil {
 		v, err := s.cfg.TicketTTL(ctx)
 		if err != nil {

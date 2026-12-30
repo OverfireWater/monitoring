@@ -106,6 +106,7 @@ type DeviceItem struct {
 	DevType           string     `json:"devType"`
 	ConnectMode       string     `json:"connectMode"`
 	Capabilities      uint32     `json:"capabilities"`
+	CapabilityNames   []string   `json:"capabilityNames"`
 	ChannelCount      uint8      `json:"channelCount"`
 	PTZEnabled        bool       `json:"ptzEnabled"`
 	LiveBridgeEnabled bool       `json:"liveBridgeEnabled"`

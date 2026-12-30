@@ -9,10 +9,17 @@
         </template>
       </el-tab-pane>
     </el-tabs>
+    <p class="hint">放行 = 允许客户端进入系统，并自动拥有全部现有及后续新增设备；设备授权仅用于单独撤销或恢复。</p>
     <el-alert v-if="err" :title="err" type="error" :closable="false" class="page-alert"></el-alert>
     <el-table v-loading="loading" :data="items" stripe>
       <el-table-column prop="id" label="ID" width="80"></el-table-column>
-      <el-table-column prop="fpShort" label="编号" width="120"></el-table-column>
+      <el-table-column label="设备编号" width="120">
+        <template #default="{ row }">
+          <el-tooltip :content="`与 App「我的」页设备编号一致（原始值 ${row.clientNo}）`" placement="top">
+            <span>{{ formatClientNo(row.clientNo) }}</span>
+          </el-tooltip>
+        </template>
+      </el-table-column>
       <el-table-column label="型号" min-width="110">
         <template #default="{ row }">{{ row.model || '—' }}</template>
       </el-table-column>
@@ -52,7 +59,8 @@
     </el-table>
   </el-card>
 
-  <el-dialog v-model="deviceDialog" :title="`设备授权 · 客户端 #${deviceClient?.id ?? ''}`" width="760px">
+  <el-dialog v-model="deviceDialog"
+             :title="`设备授权 · 设备编号 ${formatClientNo(deviceClient?.clientNo ?? '—')}`" width="760px">
     <el-alert v-if="deviceErr" :title="deviceErr" type="error" :closable="false" class="page-alert"></el-alert>
     <el-table v-loading="deviceLoading" :data="deviceItems" stripe>
       <el-table-column prop="deviceId" label="设备 ID" width="90"></el-table-column>
@@ -102,6 +110,7 @@ import {
 } from "@/api/admin/clients";
 import {errorMessage} from "@/utils/request";
 import {confirmAction} from "@/utils/confirm";
+import {formatClientNo} from "@/utils/auditDisplay";
 
 const STATUS: Record<number, string> = {0: '待审核', 1: '已放行', 2: '已禁用'}
 const TABS = [
@@ -251,6 +260,12 @@ const revokeDevice = async (row: ClientDeviceAccessItem) => {
 <style scoped lang="scss">
 .status-tabs {
   margin-bottom: 8px;
+}
+
+.hint {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
 }
 
 .status-tabs :deep(.el-tabs__content) {

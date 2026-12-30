@@ -1,7 +1,7 @@
 {
   "name": "monitoring-web-ui",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.3",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173 --strictPort",
@@ -17,6 +17,7 @@
     "@arco-design/mobile-react": "2.39.1",
     "@capacitor/android": "7.6.11",
     "@capacitor/core": "7.6.11",
+    "@capgo/capacitor-updater": "^7.54.14",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-transition-group": "4.4.5"

@@ -1,11 +1,12 @@
 //go:build integration
 
-// 客户端准入细节（14 号 D14-3 / M3）：IP 变化记录、不同 IP 计数、票据续期链起点。
+// 客户端准入细节：IP 变化记录与稳定安装身份绑定。
 package repo
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"testing"
@@ -15,7 +16,7 @@ import (
 	"monitoring/backend/internal/model"
 )
 
-func TestClientRecordSeenAndDistinctIPs(t *testing.T) {
+func TestClientRecordSeen(t *testing.T) {
 	env := openTestDB(t)
 	clients := NewClientRepo(env.db)
 	now := time.Now()
@@ -44,13 +45,12 @@ func TestClientRecordSeenAndDistinctIPs(t *testing.T) {
 		t.Fatalf("换 IP 应判定变化 changed=%v err=%v", changed, err)
 	}
 
-	n, err := clients.CountDistinctIPsSince(context.Background(), id, now.Add(-24*time.Hour))
-	if err != nil || n != 2 {
-		t.Fatalf("24h 内不同出口 IP 应为 2，实际 %d err=%v", n, err)
+	var logs int64
+	if err := env.db.Model(&model.ClientIPLog{}).Where("client_device_id = ?", id).Count(&logs).Error; err != nil {
+		t.Fatalf("统计 IP 记录失败: %v", err)
 	}
-	n, err = clients.CountDistinctIPsSince(context.Background(), id, now.Add(time.Hour))
-	if err != nil || n != 0 {
-		t.Fatalf("窗口外应为 0，实际 %d err=%v", n, err)
+	if logs != 2 {
+		t.Fatalf("IP 变化应写 2 条记录，实际 %d", logs)
 	}
 
 	got, err := clients.GetByID(context.Background(), id)
@@ -62,27 +62,34 @@ func TestClientRecordSeenAndDistinctIPs(t *testing.T) {
 	}
 }
 
-func TestClientTicketChain(t *testing.T) {
+func TestClientBindInstallHash(t *testing.T) {
 	env := openTestDB(t)
 	clients := NewClientRepo(env.db)
 	now := time.Now()
 	fp := fmt.Sprintf("%064x", now.UnixNano()+13)
+	install := fmt.Sprintf("%064x", now.UnixNano()+14)
 	id, err := clients.Create(context.Background(), domain.ClientDevice{FPHash: fp}, nil)
 	if err != nil {
 		t.Fatalf("造客户端失败: %v", err)
 	}
 	t.Cleanup(func() { env.db.Unscoped().Where("id = ?", id).Delete(&model.ClientDevice{}) })
 
-	chainAt := now.Add(-time.Hour).Truncate(time.Second)
-	if err := clients.SetTicketChain(context.Background(), id, chainAt); err != nil {
-		t.Fatalf("写续期链起点失败: %v", err)
+	if err := clients.BindInstallHash(context.Background(), id, install); err != nil {
+		t.Fatalf("绑定安装身份失败: %v", err)
 	}
-	got, err := clients.GetByID(context.Background(), id)
+	got, err := clients.GetByInstallHash(context.Background(), install)
 	if err != nil {
-		t.Fatalf("回读失败: %v", err)
+		t.Fatalf("按安装身份回读失败: %v", err)
 	}
-	if got.TicketChainAt == nil || got.TicketChainAt.Sub(chainAt).Abs() > 2*time.Second {
-		t.Fatalf("ticket_chain_at 不符: %+v（期望 %v）", got.TicketChainAt, chainAt)
+	if got.ID != id || got.InstallHash == nil || *got.InstallHash != install {
+		t.Fatalf("安装身份不符: %+v", got)
+	}
+	if err := clients.BindInstallHash(context.Background(), id, install); err != nil {
+		t.Fatalf("重复绑定同一值应幂等: %v", err)
+	}
+	other := fmt.Sprintf("%064x", now.UnixNano()+15)
+	if err := clients.BindInstallHash(context.Background(), id, other); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("绑定不同值 err=%v，应 ErrConflict", err)
 	}
 }
 
@@ -112,66 +119,5 @@ func TestClientCreateWritesFirstIPLog(t *testing.T) {
 	}
 	if !bytes.Equal(logs[0].IP, ip) {
 		t.Fatalf("IP 记录不符: %x", logs[0].IP)
-	}
-	n, err := clients.CountDistinctIPsSince(context.Background(), id, now.Add(-time.Minute))
-	if err != nil || n != 1 {
-		t.Fatalf("distinct IP 应为 1，实际 %d err=%v", n, err)
-	}
-}
-
-// DemoteToPending 单事务：状态回 pending + 票据全部吊销 + 清 approved_at/ticket_chain_at（review-14b 3）。
-func TestClientDemoteToPending(t *testing.T) {
-	env := openTestDB(t)
-	clients := NewClientRepo(env.db)
-	now := time.Now()
-	fp := fmt.Sprintf("%064x", now.UnixNano()+19)
-	id, err := clients.Create(context.Background(), domain.ClientDevice{FPHash: fp}, net.ParseIP("198.51.100.31").To16())
-	if err != nil {
-		t.Fatalf("造客户端失败: %v", err)
-	}
-	t.Cleanup(func() {
-		env.db.Unscoped().Where("client_device_id = ?", id).Delete(&model.ClientIPLog{})
-		env.db.Unscoped().Where("client_device_id = ?", id).Delete(&model.ClientSession{})
-		env.db.Unscoped().Where("id = ?", id).Delete(&model.ClientDevice{})
-	})
-	expectPending := domain.ClientStatusPending
-	if err := clients.SetStatus(context.Background(), id, &expectPending, domain.ClientStatusApproved, "", 1, now); err != nil {
-		t.Fatalf("放行失败: %v", err)
-	}
-	if err := clients.SetTicketChain(context.Background(), id, now.Add(-time.Hour)); err != nil {
-		t.Fatalf("写链起点失败: %v", err)
-	}
-	for i := 0; i < 2; i++ {
-		token := fmt.Sprintf("demote-tk-%d-%d", now.UnixNano(), i)
-		if err := clients.CreateSession(context.Background(), id, domain.HashToken(token), nil, now.Add(time.Hour)); err != nil {
-			t.Fatalf("造会话失败: %v", err)
-		}
-	}
-
-	if err := clients.DemoteToPending(context.Background(), id, now.Add(time.Minute)); err != nil {
-		t.Fatalf("降级失败: %v", err)
-	}
-
-	got, err := clients.GetByID(context.Background(), id)
-	if err != nil {
-		t.Fatalf("回读失败: %v", err)
-	}
-	if got.Status != domain.ClientStatusPending {
-		t.Fatalf("状态应 pending，实际 %d", got.Status)
-	}
-	if got.ApprovedAt != nil || got.TicketChainAt != nil {
-		t.Fatalf("应清空 approved_at/ticket_chain_at：%+v / %+v", got.ApprovedAt, got.TicketChainAt)
-	}
-	var total, revoked int64
-	row := env.db.Model(&model.ClientSession{}).Where("client_device_id = ?", id)
-	if err := row.Count(&total).Error; err != nil {
-		t.Fatalf("统计会话失败: %v", err)
-	}
-	if err := env.db.Model(&model.ClientSession{}).
-		Where("client_device_id = ? AND revoked_at IS NOT NULL", id).Count(&revoked).Error; err != nil {
-		t.Fatalf("统计吊销失败: %v", err)
-	}
-	if total != 2 || revoked != 2 {
-		t.Fatalf("两条会话都应吊销：total=%d revoked=%d", total, revoked)
 	}
 }

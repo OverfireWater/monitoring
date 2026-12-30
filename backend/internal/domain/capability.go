@@ -13,6 +13,28 @@ const (
 	CapAllMask  uint32 = CapPlayback | CapAlert | CapPTZ | CapTalk | CapCloud | CapSdCard | CapLive
 )
 
+// CapabilityNames 把能力位转成管理端展示用的中文名（保持 bit 定义单一来源）。
+func CapabilityNames(mask uint32) []string {
+	names := make([]string, 0, 7)
+	for _, it := range []struct {
+		bit  uint32
+		name string
+	}{
+		{CapLive, "实时"},
+		{CapPlayback, "回放"},
+		{CapAlert, "告警"},
+		{CapPTZ, "云台"},
+		{CapTalk, "对讲"},
+		{CapCloud, "云存储"},
+		{CapSdCard, "SD 卡"},
+	} {
+		if mask&it.bit != 0 {
+			names = append(names, it.name)
+		}
+	}
+	return names
+}
+
 // 播放类型（官方枚举 0/1/2/3，见 docs/分析报告.md:132）。
 const (
 	PlayLive     int8 = 0 // 实时

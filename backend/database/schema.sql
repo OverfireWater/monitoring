@@ -108,8 +108,10 @@ CREATE TABLE `client_devices` (
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `ticket_chain_at` datetime DEFAULT NULL COMMENT '票据续期链起点（7 天绝对上限）',
+  `install_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '安装 ID 哈希（稳定身份）',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_client_devices_fp` (`fp_hash`),
+  UNIQUE KEY `uk_client_devices_install` (`install_hash`),
   KEY `idx_client_devices_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='客户端设备与准入状态';
 

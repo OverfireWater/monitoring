@@ -8,6 +8,8 @@ var (
 	ErrConflict   = errors.New("状态冲突")
 	ErrForbidden  = errors.New("无权访问")
 	ErrValidation = errors.New("参数不合法")
+	// ErrPasswordIncorrect 修改口令时当前口令校验失败。
+	ErrPasswordIncorrect = errors.New("当前口令不正确")
 	// ErrNotImplemented 仅用于装配期 stub（如 cmd/routes 只打印路由清单），不进业务路径。
 	ErrNotImplemented = errors.New("未实现")
 )

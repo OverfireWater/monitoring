@@ -25,6 +25,8 @@ func FromError(c *gin.Context, scope int, err error) {
 		Fail(c, http.StatusForbidden, forbiddenCode, err.Error())
 	case errors.Is(err, domain.ErrConflict):
 		Fail(c, http.StatusConflict, CodeConflict, err.Error())
+	case errors.Is(err, domain.ErrPasswordIncorrect):
+		Fail(c, http.StatusBadRequest, CodeBadRequest, err.Error())
 	case errors.Is(err, domain.ErrNotImplemented):
 		// 装配期 stub 或明确未实现的能力：501 而不是 500，避免被当成内部错误（review-12b S7）
 		Fail(c, http.StatusNotImplemented, CodeFeatureUnimplemented, err.Error())

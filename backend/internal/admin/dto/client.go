@@ -29,6 +29,7 @@ func (r ClientListRequest) Offset() int {
 // ClientItem 客户端展示字段（指纹只出前 8 位，见 21 号 M4）。
 type ClientItem struct {
 	ID             uint64     `json:"id"`
+	ClientNo       string     `json:"clientNo"`
 	FPShort        string     `json:"fpShort"`
 	Model          string     `json:"model"`
 	OSVersion      string     `json:"osVersion"`

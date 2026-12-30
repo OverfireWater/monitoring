@@ -1,7 +1,9 @@
-// 设备指纹（14 号 M2）：安装 ID + 型号/系统/版本 + UA 拼接后 SHA-256。
+// 设备身份：installHash 由安装 ID 单独哈希，是跨 App/系统/UA 更新的稳定身份；
+// fpHash 保留旧算法作为服务端迁移回退，版本号固定为旧版本，避免升级后匹配不到旧记录。
 // 只上报哈希与掩码，不上报原始串；安装 ID 存 localStorage（清除即新设备，需换绑）。
 const INSTALL_KEY = 'mn_install_id'
 const APP_VERSION = __APP_VERSION__
+const LEGACY_FP_VERSION = '1.0.1'
 
 // SHA-256 常量表（纯 JS 实现，避免局域网 http 下 crypto.subtle 不可用）。
 const K = [
@@ -103,6 +105,7 @@ function browserInfo(): { model: string; osVersion: string } {
 }
 
 export type Fingerprint = {
+  installHash: string
   fpHash: string
   model: string
   osVersion: string
@@ -113,9 +116,11 @@ export type Fingerprint = {
 // buildFingerprint 生成本设备的指纹上报体（同设备多次调用结果稳定）。
 export function buildFingerprint(): Fingerprint {
   const info = browserInfo()
-  const raw = [installId(), info.model, info.osVersion, APP_VERSION, navigator.userAgent].join('|')
+  const id = installId()
+  const legacyRaw = [id, info.model, info.osVersion, LEGACY_FP_VERSION, navigator.userAgent].join('|')
   return {
-    fpHash: sha256Hex(raw),
+    installHash: sha256Hex(id),
+    fpHash: sha256Hex(legacyRaw),
     model: info.model.slice(0, 64),
     osVersion: info.osVersion.slice(0, 32),
     appVersion: APP_VERSION,

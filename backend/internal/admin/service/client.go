@@ -28,6 +28,7 @@ type DeviceGranter interface {
 	Get(ctx context.Context, id uint64) (domain.Device, error)
 	GrantDevice(ctx context.Context, clientID, deviceID, adminID uint64, at time.Time) error
 	RevokeDevice(ctx context.Context, clientID, deviceID uint64) error
+	RevokeAllDevices(ctx context.Context, clientID uint64) error
 }
 
 // TxRunner 事务边界（由 repo.TxManager 实现）。
@@ -132,6 +133,13 @@ func (s *ClientService) Reset(ctx context.Context, id, adminID uint64, ip string
 		if err := s.store.ResetToPending(ctx, id, now); err != nil {
 			return err
 		}
+		// 解绑必须同时清空该客户端的全部设备授权：否则回到待审核后仍显示「已授权」，
+		// 且旧逻辑禁止待审核客户端撤销，授权状态无法回退（2026-12-31 修复）。
+		if s.granter != nil {
+			if err := s.granter.RevokeAllDevices(ctx, id); err != nil {
+				return err
+			}
+		}
 		if err := s.store.RevokeSessions(ctx, id, now); err != nil {
 			return err
 		}
@@ -152,7 +160,8 @@ func (s *ClientService) ListDeviceAccess(
 	return s.store.ListDeviceAccess(ctx, clientID)
 }
 
-// AuthorizeDevice 按设备授权：仅已放行客户端可授权；幂等，写 client.device.grant 审计（D4）。
+// AuthorizeDevice 按设备授权：任意准入状态均可授权（待审核客户端可先授权，放行时再补齐全部设备）；
+// 幂等，写 client.device.grant 审计（D4）。
 func (s *ClientService) AuthorizeDevice(
 	ctx context.Context, clientID, deviceID, adminID uint64, ip string,
 ) error {
@@ -160,12 +169,8 @@ func (s *ClientService) AuthorizeDevice(
 		return domain.ErrValidation
 	}
 	return s.tx.Transaction(ctx, func(ctx context.Context) error {
-		current, err := s.store.GetByID(ctx, clientID)
-		if err != nil {
+		if _, err := s.store.GetByID(ctx, clientID); err != nil {
 			return err
-		}
-		if current.Status != domain.ClientStatusApproved {
-			return domain.ErrConflict
 		}
 		if _, err := s.granter.Get(ctx, deviceID); err != nil {
 			return err
@@ -183,7 +188,8 @@ func (s *ClientService) AuthorizeDevice(
 	})
 }
 
-// RevokeDevice 按设备撤销：已放行/已禁用客户端可撤销；幂等，写 client.device.revoke 审计（D4）。
+// RevokeDevice 按设备撤销：任意准入状态均可撤销（待审核客户端也要能把授权改回未授权）；
+// 幂等，写 client.device.revoke 审计（D4）。
 func (s *ClientService) RevokeDevice(
 	ctx context.Context, clientID, deviceID, adminID uint64, ip string,
 ) error {
@@ -191,12 +197,8 @@ func (s *ClientService) RevokeDevice(
 		return domain.ErrValidation
 	}
 	return s.tx.Transaction(ctx, func(ctx context.Context) error {
-		current, err := s.store.GetByID(ctx, clientID)
-		if err != nil {
+		if _, err := s.store.GetByID(ctx, clientID); err != nil {
 			return err
-		}
-		if current.Status == domain.ClientStatusPending {
-			return domain.ErrConflict
 		}
 		if _, err := s.granter.Get(ctx, deviceID); err != nil {
 			return err

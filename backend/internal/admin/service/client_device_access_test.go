@@ -50,6 +50,11 @@ func (f *fakeDeviceAccess) RevokeDevice(_ context.Context, clientID, deviceID ui
 	return nil
 }
 
+func (f *fakeDeviceAccess) RevokeAllDevices(_ context.Context, clientID uint64) error {
+	delete(f.access, clientID)
+	return nil
+}
+
 func accessSvc(store *fakeClientStore, dev *fakeDeviceAccess, audit *fakeAudit) *adminservice.ClientService {
 	return adminservice.NewClientService(store, &fakeTx{}, audit, dev)
 }
@@ -90,18 +95,21 @@ func TestAuthorizeDeviceIdempotent(t *testing.T) {
 	}
 }
 
-// 未放行（pending/disabled）客户端授权 → ErrConflict，且不写授权与审计。
-func TestAuthorizeDeviceRejectsNonApproved(t *testing.T) {
+// 待审核/已禁用客户端也可授权：先申请后授权的顺序不再报状态冲突（2026-12-31 修复）。
+func TestAuthorizeDeviceAllowsAnyStatus(t *testing.T) {
 	store, dev, audit := newClientStore(), newFakeDeviceAccess(10), &fakeAudit{}
 	store.items[3] = domain.ClientDevice{ID: 3, Status: domain.ClientStatusDisabled}
 	svc := accessSvc(store, dev, audit)
 	for _, id := range []uint64{1, 3} {
-		if err := svc.AuthorizeDevice(context.Background(), id, 10, 9, "ip"); !errors.Is(err, domain.ErrConflict) {
-			t.Fatalf("客户端 %d err=%v，应 ErrConflict", id, err)
+		if err := svc.AuthorizeDevice(context.Background(), id, 10, 9, "ip"); err != nil {
+			t.Fatalf("客户端 %d 授权失败: %v", id, err)
+		}
+		if !dev.access[id][10] {
+			t.Fatalf("客户端 %d 未写入授权: %+v", id, dev.access)
 		}
 	}
-	if len(dev.access) != 0 || len(audit.events) != 0 {
-		t.Fatalf("拒绝时不应写授权/审计: access=%+v audits=%d", dev.access, len(audit.events))
+	if len(audit.events) != 2 {
+		t.Fatalf("审计条数=%d，应 2", len(audit.events))
 	}
 }
 
@@ -146,18 +154,22 @@ func TestRevokeDevice(t *testing.T) {
 	}
 }
 
-// pending 客户端不可撤销；设备不存在 → ErrNotFound。
-func TestRevokeDeviceRejectsPendingAndMissingDevice(t *testing.T) {
+// 待审核客户端也可撤销（解绑后遗留的授权必须能改回未授权）；设备不存在 → ErrNotFound。
+func TestRevokeDeviceAllowsPendingAndRejectsMissingDevice(t *testing.T) {
 	store, dev, audit := newClientStore(), newFakeDeviceAccess(10), &fakeAudit{}
+	dev.access[1] = map[uint64]bool{10: true}
 	svc := accessSvc(store, dev, audit)
-	if err := svc.RevokeDevice(context.Background(), 1, 10, 9, "ip"); !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("pending 撤销 err=%v，应 ErrConflict", err)
+	if err := svc.RevokeDevice(context.Background(), 1, 10, 9, "ip"); err != nil {
+		t.Fatalf("pending 撤销失败: %v", err)
+	}
+	if dev.access[1][10] {
+		t.Fatalf("pending 客户端授权未撤销")
 	}
 	if err := svc.RevokeDevice(context.Background(), 2, 999, 9, "ip"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("设备不存在 err=%v，应 ErrNotFound", err)
 	}
-	if len(audit.events) != 0 {
-		t.Fatalf("失败时不应写审计")
+	if len(audit.events) != 1 {
+		t.Fatalf("审计条数=%d，应 1", len(audit.events))
 	}
 }
 

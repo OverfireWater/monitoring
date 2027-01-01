@@ -1,7 +1,6 @@
 package com.monitoring.client.live;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.Manifest;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -15,6 +14,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaScannerConnection;
@@ -44,10 +44,8 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.Switch;
+import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import com.monitoring.client.BuildConfig;
 import com.monitoring.client.R;
@@ -115,6 +113,12 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     private static volatile PpcsSession activeSession;
 
     private FrameLayout root;
+    /** 最外层：内容层 root + 自绘弹层 modalHost + 轻提示 toastHost。 */
+    private FrameLayout modalHost;
+    private FrameLayout toastHost;
+    private View currentSheet;
+    private View calibrationModal;
+    private View toastView;
     private SurfaceView surfaceView;
     private TextView statusView;
     private View ptzEntry;
@@ -259,8 +263,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     private volatile boolean aovSupported;
     /** 自动校准进度框（原版 AutoCalibrationDialog）：60s 圆环进度 + 成功态文案。 */
     private static final int CALIBRATION_SECONDS = 60;
-    private AlertDialog calibrationDialog;
-    private ProgressBar calibrationRing;
+    private CalibrationRingView calibrationRing;
     private TextView calibrationPercent;
     private TextView calibrationMsg;
     private TextView calibrationCancel;
@@ -268,7 +271,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     private final Runnable calibrationTicker = new Runnable() {
         @Override
         public void run() {
-            if (calibrationDialog == null) {
+            if (calibrationModal == null) {
                 return;
             }
             calibrationSeconds = Math.min(CALIBRATION_SECONDS, calibrationSeconds + 1);
@@ -366,6 +369,22 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         root.setBackgroundColor(Color.BLACK);
         SystemBars.applyInsetsPadding(root);
 
+        // 内容层之上挂两个常驻宿主：自绘弹层与轻提示；rebuildOverlay 只清理 root，不会动它们。
+        FrameLayout scene = new FrameLayout(this);
+        scene.setBackgroundColor(Color.BLACK);
+        scene.addView(root, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        modalHost = new FrameLayout(this);
+        modalHost.setVisibility(View.GONE);
+        scene.addView(modalHost, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        toastHost = new FrameLayout(this);
+        toastHost.setClickable(false);
+        toastHost.setFocusable(false);
+        SystemBars.applyInsetsPadding(toastHost);
+        scene.addView(toastHost, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         surfaceView = new SurfaceView(this);
         root.addView(surfaceView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -390,7 +409,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
             }
         });
 
-        setContentView(root);
+        setContentView(scene);
         rebuildOverlay();
         setPtzEnabled(false);
     }
@@ -1196,10 +1215,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         }
         items.add("设备信息");
         actions.add(this::showDeviceInfoDialog);
-        new AlertDialog.Builder(this)
-                .setTitle("更多")
-                .setItems(items.toArray(new String[0]), (d, which) -> actions.get(which).run())
-                .show();
+        showMenuSheet("更多", items, actions);
     }
 
     private void showSettingsDialog() {
@@ -1215,39 +1231,32 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
             items.add("云台校准");
             actions.add(this::startCalibration);
         }
-        new AlertDialog.Builder(this)
-                .setTitle("设置")
-                .setItems(items.toArray(new String[0]), (d, which) -> actions.get(which).run())
-                .show();
+        showMenuSheet("设置", items, actions);
     }
 
     private void showDeviceInfoDialog() {
         String didMask = did == null ? "" : (did.length() <= 8
                 ? did : did.substring(0, 4) + "****" + did.substring(did.length() - 4));
-        String msg = "别名：" + alias
-                + "\n设备号：" + didMask
-                + "\n设备类型：" + devType
-                + "\n镜头数：" + channelCount
-                + "\n清晰度：" + QUALITY_LABELS[clampQuality(quality)]
-                + "\n版本：" + BuildConfig.VERSION_NAME;
-        new AlertDialog.Builder(this)
-                .setTitle("设备信息")
-                .setMessage(msg)
-                .setPositiveButton("知道了", (d, w) -> d.dismiss())
-                .show();
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(2), 0, dp(4));
+        addInfoRow(body, "别名", alias);
+        addInfoRow(body, "设备号", didMask);
+        addInfoRow(body, "设备类型", devType);
+        addInfoRow(body, "镜头数", String.valueOf(channelCount));
+        addInfoRow(body, "清晰度", QUALITY_LABELS[clampQuality(quality)]);
+        addInfoRow(body, "版本", BuildConfig.VERSION_NAME);
+        showBottomSheet("设备信息", body, "知道了", this::dismissSheet);
     }
 
     /** 清晰度弹窗：0 超高清 / 1 高清 / 2 标清 / 3 流畅（SDK StreamResolution）。 */
     private void showQualityDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle("清晰度")
-                .setSingleChoiceItems(QUALITY_LABELS, clampQuality(quality), (d, which) -> {
-                    d.dismiss();
+        showBottomSheet("清晰度",
+                buildChoiceBody(QUALITY_LABELS, clampQuality(quality), which -> {
                     if (which != quality) {
                         applyQuality(which);
                     }
-                })
-                .show();
+                }), null, null);
     }
 
     private void applyQuality(int q) {
@@ -1272,13 +1281,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         for (int i = 1; i < channelCount; i++) {
             items[i] = "副摄 " + (i + 1);
         }
-        new AlertDialog.Builder(this)
-                .setTitle("视角")
-                .setSingleChoiceItems(items, channel, (d, which) -> {
-                    d.dismiss();
-                    switchView(which);
-                })
-                .show();
+        showBottomSheet("视角", buildChoiceBody(items, channel, this::switchView), null, null);
     }
 
     /** 展开/收起画面（图三 ↔ 图二）：多路面板竖排，每路独立变焦与时间戳。 */
@@ -2153,33 +2156,17 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         }
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(20), dp(16), dp(20), dp(8));
-        body.addView(mirrorRow("云台左右翻转", ptzLeftRightMirror, checked -> {
+        body.setPadding(0, dp(2), 0, dp(4));
+        body.addView(sheetToggleRow("云台左右翻转", ptzLeftRightMirror, checked -> {
             ptzLeftRightMirror = checked;
             saveMirror(KEY_LR_MIRROR, checked);
         }));
-        body.addView(mirrorRow("云台上下翻转", ptzUpDownMirror, checked -> {
+        body.addView(sheetDivider());
+        body.addView(sheetToggleRow("云台上下翻转", ptzUpDownMirror, checked -> {
             ptzUpDownMirror = checked;
             saveMirror(KEY_UD_MIRROR, checked);
         }));
-        new AlertDialog.Builder(this)
-                .setTitle("云台方向设置")
-                .setView(body)
-                .setPositiveButton("完成", (d, w) -> d.dismiss())
-                .show();
-    }
-
-    private View mirrorRow(String label, boolean checked, Consumer<Boolean> onChange) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        TextView tv = tv(label, 15, 0xFFEEF2F7, false);
-        row.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Switch sw = new Switch(this);
-        sw.setChecked(checked);
-        sw.setOnCheckedChangeListener((button, isChecked) -> onChange.accept(isChecked));
-        row.addView(sw);
-        return row;
+        showBottomSheet("云台方向设置", body, "完成", this::dismissSheet);
     }
 
     private void saveMirror(String key, boolean value) {
@@ -2227,35 +2214,50 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         }
     }
 
-    /** 原版 AutoCalibrationDialog：82dp 圆环进度、60s、文案「正在自动校准中，请稍后...」。 */
+    /** 自绘校准卡片：82dp 圆环进度、60s、文案「正在自动校准中，请稍后...」。 */
     private void showCalibrationDialog() {
         dismissCalibrationDialog();
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setGravity(Gravity.CENTER_HORIZONTAL);
-        body.setPadding(dp(24), dp(20), dp(24), dp(12));
+        dismissSheet();
+        if (modalHost == null) {
+            return;
+        }
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(0x99000000);
+        overlay.setClickable(true); // 校准中不允许点外关闭
 
-        calibrationMsg = tv("正在自动校准中，请稍后...", 15, 0xFFEEF2F7, false);
+        FrameLayout wrap = new FrameLayout(this);
+        SystemBars.applyInsetsPadding(wrap);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(shape(WHITE, 24, 0, 0));
+        card.setPadding(dp(24), dp(22), dp(24), dp(14));
+        card.setClickable(true);
+
+        calibrationMsg = tv("正在自动校准中，请稍后...", 15, INK, false);
         calibrationMsg.setGravity(Gravity.CENTER);
-        body.addView(calibrationMsg);
+        card.addView(calibrationMsg, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         FrameLayout ringWrap = new FrameLayout(this);
-        calibrationRing = new ProgressBar(this, null, android.R.attr.progressBarStyleLarge);
+        calibrationRing = new CalibrationRingView(this);
         calibrationRing.setMax(CALIBRATION_SECONDS);
         calibrationRing.setProgress(0);
         ringWrap.addView(calibrationRing, new FrameLayout.LayoutParams(dp(82), dp(82), Gravity.CENTER));
-        calibrationPercent = tv("0%", 13, 0xFFEEF2F7, true);
+        calibrationPercent = tv("0%", 14, INK, true);
         calibrationPercent.setGravity(Gravity.CENTER);
         ringWrap.addView(calibrationPercent,
                 new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
                         FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         LinearLayout.LayoutParams ringLp = new LinearLayout.LayoutParams(dp(82), dp(82));
-        ringLp.topMargin = dp(12);
-        body.addView(ringWrap, ringLp);
+        ringLp.topMargin = dp(14);
+        card.addView(ringWrap, ringLp);
 
         calibrationCancel = tv("取消", 15, ACCENT, true);
         calibrationCancel.setGravity(Gravity.CENTER);
-        calibrationCancel.setPadding(dp(16), dp(10), dp(16), dp(10));
+        calibrationCancel.setPadding(dp(16), dp(12), dp(16), dp(12));
+        calibrationCancel.setBackground(new RippleDrawable(ColorStateList.valueOf(0x140A6CFF), null, null));
         calibrationCancel.setOnClickListener(v -> {
             // 用户中途取消/关闭成功框：取消时结束本轮，允许重新点校准。
             if (calibrating) {
@@ -2265,31 +2267,32 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
             dismissCalibrationDialog();
         });
         LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        cancelLp.topMargin = dp(4);
-        body.addView(calibrationCancel, cancelLp);
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
+        cancelLp.topMargin = dp(8);
+        card.addView(calibrationCancel, cancelLp);
+
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        cardLp.leftMargin = dp(36);
+        cardLp.rightMargin = dp(36);
+        wrap.addView(card, cardLp);
+
+        overlay.addView(wrap, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        modalHost.addView(overlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        modalHost.setVisibility(View.VISIBLE);
+        calibrationModal = overlay;
+        overlay.setAlpha(0f);
+        overlay.animate().alpha(1f).setDuration(160).start();
 
         calibrationSeconds = 0;
-        calibrationDialog = new AlertDialog.Builder(this)
-                .setView(body)
-                .setCancelable(false)
-                .create();
-        calibrationDialog.setCanceledOnTouchOutside(false);
-        calibrationDialog.setOnDismissListener(d -> {
-            handler.removeCallbacks(calibrationTicker);
-            calibrationDialog = null;
-            calibrationRing = null;
-            calibrationPercent = null;
-            calibrationMsg = null;
-            calibrationCancel = null;
-        });
-        calibrationDialog.show();
         handler.postDelayed(calibrationTicker, 1000);
     }
 
     /** 成功态：隐藏进度环，文案改「自动校准成功」，按钮改「关闭」。 */
     private void showCalibrationSuccess() {
-        if (calibrationDialog == null) {
+        if (calibrationModal == null) {
             return;
         }
         handler.removeCallbacks(calibrationTicker);
@@ -2309,11 +2312,12 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
 
     private void dismissCalibrationDialog() {
         handler.removeCallbacks(calibrationTicker);
-        AlertDialog d = calibrationDialog;
-        calibrationDialog = null;
-        if (d != null && d.isShowing()) {
-            d.dismiss();
+        View overlay = calibrationModal;
+        calibrationModal = null;
+        if (overlay != null && modalHost != null) {
+            modalHost.removeView(overlay);
         }
+        updateModalHost();
         calibrationRing = null;
         calibrationPercent = null;
         calibrationMsg = null;
@@ -2617,6 +2621,8 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        // 普通面板随横竖屏关闭；校准弹层在 modalHost 中保留。
+        dismissSheet();
         // manifest 声明了 configChanges，Activity 不重建：只重排覆盖层，SurfaceView/解码器保持不动。
         rebuildOverlay();
     }
@@ -3027,6 +3033,13 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     }
 
     private void handleBack() {
+        if (calibrationModal != null) {
+            return; // 校准弹层不可返回关闭，与旧 AlertDialog 一致
+        }
+        if (currentSheet != null) {
+            dismissSheet();
+            return;
+        }
         close(exitReason != null ? exitReason : "back");
     }
 
@@ -3042,6 +3055,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         closed = true;
         Log.i(TAG, "close reason=" + reason);
         stopMediaTools();
+        dismissSheet();
         dismissCalibrationDialog();
         LiveNativePlugin.onClosed(reason);
         finish();
@@ -3057,7 +3071,13 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(fpsTicker);
+        handler.removeCallbacks(toastHide);
+        dismissSheet();
         dismissCalibrationDialog();
+        if (toastView != null && toastHost != null) {
+            toastHost.removeView(toastView);
+            toastView = null;
+        }
         if (!closed && isFinishing()) {
             closed = true;
             LiveNativePlugin.onClosed(exitReason != null ? exitReason : "back");
@@ -3067,6 +3087,303 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
             current = null;
         }
         super.onDestroy();
+    }
+
+    // ------------------------------------------------------------- 自绘弹层（替代系统 AlertDialog/Switch/ProgressBar/Toast）
+
+    /** 菜单面板：标题 + 若干行，点选后先关闭面板再执行原动作。 */
+    private void showMenuSheet(String title, List<String> labels, List<Runnable> actions) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < labels.size(); i++) {
+            if (i > 0) {
+                body.addView(sheetDivider());
+            }
+            final Runnable action = actions.get(i);
+            body.addView(sheetMenuRow(labels.get(i), v -> {
+                dismissSheet();
+                action.run();
+            }));
+        }
+        showBottomSheet(title, body, null, null);
+    }
+
+    /** 单选面板内容：右侧自绘圆环指示器。 */
+    private LinearLayout buildChoiceBody(String[] labels, int selected, Consumer<Integer> onPick) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < labels.length; i++) {
+            if (i > 0) {
+                body.addView(sheetDivider());
+            }
+            final int which = i;
+            body.addView(sheetChoiceRow(labels[i], i == selected, v -> {
+                dismissSheet();
+                onPick.accept(which);
+            }));
+        }
+        return body;
+    }
+
+    /** 底部白色瓷面面板：遮罩 + 贴底圆角面板，标题 + 可滚动内容 + 可选主按钮。 */
+    private void showBottomSheet(String title, View body, String footerLabel, Runnable footerAction) {
+        if (modalHost == null || calibrationModal != null) {
+            return;
+        }
+        dismissSheet();
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(0x99000000);
+        overlay.setClickable(true);
+        overlay.setOnClickListener(v -> dismissSheet());
+
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setClipChildren(false);
+        wrap.setClipToPadding(false);
+        SystemBars.applyInsetsPadding(wrap);
+
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackground(topRoundedBg(24));
+        sheet.setClickable(true);
+        sheet.setElevation(dpF(10));
+
+        TextView heading = tv(title, 18, INK, true);
+        heading.setPadding(dp(20), dp(18), dp(20), dp(8));
+        sheet.addView(heading, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        SheetScrollView scroll = new SheetScrollView(this,
+                Math.max(dp(160), getResources().getDisplayMetrics().heightPixels * 7 / 10));
+        scroll.setFillViewport(false);
+        scroll.addView(body, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        sheet.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        if (footerLabel != null) {
+            sheet.addView(sheetDivider());
+            TextView btn = sheetPrimaryButton(footerLabel, footerAction);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+            blp.leftMargin = dp(20);
+            blp.rightMargin = dp(20);
+            blp.topMargin = dp(12);
+            blp.bottomMargin = dp(18);
+            sheet.addView(btn, blp);
+        } else {
+            View pad = new View(this);
+            sheet.addView(pad, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(10)));
+        }
+
+        wrap.addView(sheet, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+        overlay.addView(wrap, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        modalHost.addView(overlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        modalHost.setVisibility(View.VISIBLE);
+        currentSheet = overlay;
+
+        overlay.setAlpha(0f);
+        overlay.animate().alpha(1f).setDuration(160).start();
+        sheet.setTranslationY(dp(28));
+        sheet.animate().translationY(0).setDuration(220).start();
+    }
+
+    private void dismissSheet() {
+        View overlay = currentSheet;
+        currentSheet = null;
+        if (overlay != null && modalHost != null) {
+            modalHost.removeView(overlay);
+        }
+        updateModalHost();
+    }
+
+    private void updateModalHost() {
+        if (modalHost == null) {
+            return;
+        }
+        modalHost.setVisibility(modalHost.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    private GradientDrawable topRoundedBg(float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(WHITE);
+        float r = dpF(radiusDp);
+        g.setCornerRadii(new float[] {r, r, r, r, 0, 0, 0, 0});
+        return g;
+    }
+
+    private View sheetDivider() {
+        View v = new View(this);
+        v.setBackgroundColor(0xFFEEF1F5);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+        lp.leftMargin = dp(20);
+        lp.rightMargin = dp(20);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private LinearLayout newSheetRow(View.OnClickListener onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(20), 0, dp(20), 0);
+        row.setClickable(true);
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x140B0D12), null, null));
+        row.setOnClickListener(onClick);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(56)));
+        return row;
+    }
+
+    private LinearLayout sheetMenuRow(String label, View.OnClickListener onClick) {
+        LinearLayout row = newSheetRow(onClick);
+        row.addView(tv(label, 16, INK, false),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView chevron = tv("›", 22, 0xFFA8B0BD, false);
+        chevron.setIncludeFontPadding(false);
+        row.addView(chevron, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        row.setContentDescription(label);
+        return row;
+    }
+
+    private LinearLayout sheetChoiceRow(String label, boolean selected, View.OnClickListener onClick) {
+        LinearLayout row = newSheetRow(onClick);
+        row.addView(tv(label, 16, INK, false),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(sheetRadio(selected));
+        row.setContentDescription(label + (selected ? "，已选中" : ""));
+        return row;
+    }
+
+    /** 自绘单选指示器：22dp 圆环，选中时加 10dp 主色实心点。 */
+    private View sheetRadio(boolean selected) {
+        FrameLayout box = new FrameLayout(this);
+        View outer = new View(this);
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(WHITE);
+        ring.setStroke(dp(selected ? 2 : 1), selected ? ACCENT : 0xFFC7CFDA);
+        outer.setBackground(ring);
+        box.addView(outer, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        if (selected) {
+            View dot = new View(this);
+            GradientDrawable d = new GradientDrawable();
+            d.setShape(GradientDrawable.OVAL);
+            d.setColor(ACCENT);
+            dot.setBackground(d);
+            box.addView(dot, new FrameLayout.LayoutParams(dp(10), dp(10), Gravity.CENTER));
+        }
+        box.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(24)));
+        return box;
+    }
+
+    /** 开关行：整行可点，右侧自绘开关；状态回调沿用原 SharedPreferences 保存。 */
+    private LinearLayout sheetToggleRow(String label, boolean checked, Consumer<Boolean> onChange) {
+        LinearLayout row = newSheetRow(null);
+        row.addView(tv(label, 16, INK, false),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        SheetSwitch sw = new SheetSwitch(label, checked, onChange);
+        row.addView(sw);
+        row.setOnClickListener(v -> sw.performClick());
+        row.setContentDescription(label);
+        return row;
+    }
+
+    private void addInfoRow(LinearLayout body, String label, String value) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(20), dp(10), dp(20), dp(10));
+        TextView k = tv(label, 13, 0xFF626A77, false);
+        row.addView(k, new LinearLayout.LayoutParams(dp(76),
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        TextView v = tv(value == null ? "" : value, 15, INK, false);
+        v.setLineSpacing(0f, 1.15f);
+        row.addView(v, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(row, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    }
+
+    private TextView sheetPrimaryButton(String label, Runnable action) {
+        TextView b = tv(label, 15, WHITE, true);
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(false);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
+                shape(ACCENT, 14, 0, 0), null));
+        b.setOnClickListener(v -> action.run());
+        b.setContentDescription(label);
+        return b;
+    }
+
+    /** 自绘开关：46×28dp 轨道 + 22dp 滑钮，替换系统 Switch。 */
+    private final class SheetSwitch extends FrameLayout {
+        private final FrameLayout trackBox;
+        private final View thumb;
+        private final String labelText;
+        private boolean checked;
+
+        SheetSwitch(String label, boolean initial, Consumer<Boolean> onChange) {
+            super(LivePlayerActivity.this);
+            labelText = label;
+            checked = initial;
+            setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(44)));
+            setClickable(true);
+            setFocusable(true);
+            trackBox = new FrameLayout(LivePlayerActivity.this);
+            addView(trackBox, new LayoutParams(dp(46), dp(28), Gravity.CENTER));
+            thumb = new View(LivePlayerActivity.this);
+            LayoutParams thlp = new LayoutParams(dp(22), dp(22),
+                    Gravity.CENTER_VERTICAL | Gravity.START);
+            thlp.leftMargin = dp(3);
+            trackBox.addView(thumb, thlp);
+            setOnClickListener(v -> {
+                checked = !checked;
+                applyVisual(true);
+                if (onChange != null) {
+                    onChange.accept(checked);
+                }
+            });
+            applyVisual(false);
+        }
+
+        private void applyVisual(boolean animate) {
+            trackBox.setBackground(shape(checked ? ACCENT : 0xFFDDE2EA, 14, 0, 0));
+            thumb.setBackground(shape(WHITE, 11, 0, 0));
+            thumb.setElevation(dpF(1));
+            float tx = checked ? dpF(18) : 0f;
+            if (animate) {
+                thumb.animate().translationX(tx).setDuration(160).start();
+            } else {
+                thumb.setTranslationX(tx);
+            }
+            setContentDescription(labelText + (checked ? "，已开启" : "，已关闭"));
+        }
+    }
+
+    /** 限制最大高度的滚动容器：菜单在横屏等矮屏里可滚动而不顶出屏幕。 */
+    private static final class SheetScrollView extends ScrollView {
+        private final int maxHeight;
+
+        SheetScrollView(Context context, int maxHeight) {
+            super(context);
+            this.maxHeight = maxHeight;
+            // 去掉系统滚动条、边缘发光与拖拽拉伸等原生滚动效果。
+            setVerticalScrollBarEnabled(false);
+            setHorizontalScrollBarEnabled(false);
+            setOverScrollMode(View.OVER_SCROLL_NEVER);
+            setVerticalFadingEdgeEnabled(false);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec,
+                    MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST));
+        }
     }
 
     // ------------------------------------------------------------- 样式工具
@@ -3138,8 +3455,47 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         return g;
     }
 
+    private final Runnable toastHide = new Runnable() {
+        @Override
+        public void run() {
+            final View v = toastView;
+            toastView = null;
+            if (v == null) {
+                return;
+            }
+            v.animate().alpha(0f).setDuration(150).withEndAction(() -> {
+                if (toastHost != null) {
+                    toastHost.removeView(v);
+                }
+            }).start();
+        }
+    };
+
+    /** 自绘轻提示：底部深色胶囊，2s 自动消失，替换系统 Toast。 */
     private void toast(String text) {
-        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+        if (toastHost == null) {
+            return;
+        }
+        handler.removeCallbacks(toastHide);
+        View old = toastView;
+        toastView = null;
+        if (old != null) {
+            toastHost.removeView(old);
+        }
+        TextView pill = tv(text, 14, WHITE, false);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(16), dp(10), dp(16), dp(10));
+        pill.setBackground(shape(0xF2111318, 999, 0, 0));
+        pill.setMaxWidth(dp(300));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        lp.bottomMargin = dp(88);
+        toastHost.addView(pill, lp);
+        pill.setAlpha(0f);
+        pill.animate().alpha(1f).setDuration(150).start();
+        toastView = pill;
+        handler.postDelayed(toastHide, 2000);
     }
 
     private float dpF(float v) {

@@ -25,7 +25,15 @@
   --shadow: 0 1px 2px rgba(11, 13, 18, .04), 0 10px 26px rgba(11, 13, 18, .06);
 }
 
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+  /* 去掉 WebView 的原生点击高亮与滚动条样式，保持与 App 自绘界面一致。 */
+  -webkit-tap-highlight-color: transparent;
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar { width: 0; height: 0; display: none; }
+html, body { overscroll-behavior: none; }
+
 html, body, #root { height: 100%; }
 body {
   margin: 0;
@@ -70,7 +78,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .page.white { background: #fff; }
 .page.dark { background: var(--dark); color: #f2f4f7; }
-.scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: calc(16px + var(--safe-bottom)); overscroll-behavior-y: contain; }
+.scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: calc(16px + var(--safe-bottom)); overscroll-behavior-y: none; }
 
 /* 设备列表下拉刷新：常规圆圈指示器（无文字）。下拉时圆圈随进度放大并转半圈，
    到阈值描边变绿提示松手；松手刷新后连续旋转。 */

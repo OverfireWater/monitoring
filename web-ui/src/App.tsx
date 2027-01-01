@@ -9,7 +9,8 @@ import Devices from './pages/Devices'
 import My from './pages/My'
 import About from './pages/About'
 import type { HomeTab } from './pages/ui'
-import UpdateDialog from './update/UpdateDialog'
+import { Capacitor } from '@capacitor/core'
+import UpdateDialog, { type UpdateDownloadStatus } from './update/UpdateDialog'
 import {
   checkForUpdateOnce,
   checkForUpdateOutcome,
@@ -24,7 +25,11 @@ import {
   notifyAppReadyOnce,
   retryPendingHotUpdate,
 } from './update/hot'
-import { openExternalUrl } from './systemNative'
+import {
+  downloadUpdateApk,
+  installDownloadedUpdate,
+  openExternalUrl,
+} from './systemNative'
 
 // 等待/禁用页每 30 秒自动轮询一次状态（14 号 D14-6 方向 A：不做推送）。
 const POLL_MS = 30_000
@@ -44,6 +49,13 @@ export default function App() {
   const [updateChecking, setUpdateChecking] = useState(() => updateCheckEnabled())
   const [updateNotice, setUpdateNotice] = useState('')
   const noticeTimer = useRef<number | null>(null)
+  // 完整包应用内下载：progress 为 -1 表示进度不确定；downloadedPathRef 保存已下载 APK 路径。
+  const [updateDl, setUpdateDl] = useState<{ status: UpdateDownloadStatus; progress: number; error: string }>({
+    status: 'idle',
+    progress: 0,
+    error: '',
+  })
+  const downloadedPathRef = useRef('')
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
@@ -78,6 +90,8 @@ export default function App() {
       .then((r) => {
         if (!alive || !r) return
         if (r.kind === 'full') {
+          downloadedPathRef.current = ''
+          setUpdateDl({status: 'idle', progress: 0, error: ''})
           setUpdate(r)
           setUpdateOpen(true)
         } else if (!isHotVersionBlocked(r.webVersion)) {
@@ -177,6 +191,8 @@ export default function App() {
           return
         }
         if (release.kind === 'full') {
+          downloadedPathRef.current = ''
+          setUpdateDl({status: 'idle', progress: 0, error: ''})
           setUpdate(release)
           setUpdateOpen(true)
           return
@@ -194,13 +210,78 @@ export default function App() {
       .finally(() => setUpdateChecking(false))
   }, [updateChecking, showNotice])
 
-  const closeUpdate = useCallback(() => setUpdateOpen(false), [])
+  const closeUpdate = useCallback(() => {
+    if (updateDl.status === 'downloading' || updateDl.status === 'installing') return
+    setUpdateOpen(false)
+    setUpdateDl({status: 'idle', progress: 0, error: ''})
+  }, [updateDl.status])
+
+  // 调起系统安装器；未授权「安装未知应用」时状态为 permission，用户返回后自动继续。
+  const startInstall = useCallback(async (path: string) => {
+    setUpdateDl({status: 'installing', progress: 100, error: ''})
+    try {
+      const result = await installDownloadedUpdate(path)
+      if (result.needPermission) {
+        setUpdateDl({
+          status: 'permission',
+          progress: 100,
+          error: result.message || '请在系统设置中允许本应用安装应用，返回后自动继续',
+        })
+        return
+      }
+      if (!result.started) {
+        setUpdateDl({status: 'failed', progress: 100, error: '无法打开系统安装器，请重试'})
+        return
+      }
+      setUpdateOpen(false)
+      setUpdateDl({status: 'idle', progress: 0, error: ''})
+    } catch (e) {
+      setUpdateDl({
+        status: 'failed',
+        progress: 100,
+        error: e instanceof Error ? e.message : String(e),
+      })
+    }
+  }, [])
+
+  // 仅 Android App 应用内下载并显示进度；浏览器端退回外部浏览器下载。
   const downloadUpdate = useCallback(() => {
     if (!update) return
-    void openExternalUrl(update.apkUrl)
-      .then(() => setUpdateOpen(false))
-      .catch((e) => console.warn('open download failed:', e instanceof Error ? e.message : e))
-  }, [update])
+    if (!Capacitor.isNativePlatform()) {
+      void openExternalUrl(update.apkUrl)
+        .then(() => setUpdateOpen(false))
+        .catch((e) => console.warn('open download failed:', e instanceof Error ? e.message : e))
+      return
+    }
+    if (updateDl.status === 'downloading' || updateDl.status === 'installing') return
+    setUpdateDl({status: 'downloading', progress: 0, error: ''})
+    const fileName = update.assetName || `monitoring-${update.version}.apk`
+    void downloadUpdateApk(update.apkUrl, fileName, update.sha256 || '', (p) => {
+      const percent = p.total > 0 ? p.percent : -1
+      setUpdateDl((prev) =>
+        prev.status === 'downloading' ? {...prev, progress: percent} : prev,
+      )
+    })
+      .then((path) => {
+        downloadedPathRef.current = path
+        return startInstall(path)
+      })
+      .catch((e) => {
+        setUpdateDl({
+          status: 'failed',
+          progress: 0,
+          error: e instanceof Error ? e.message : String(e),
+        })
+      })
+  }, [update, updateDl.status, startInstall])
+
+  const installUpdateAgain = useCallback(() => {
+    if (!downloadedPathRef.current) {
+      downloadUpdate()
+      return
+    }
+    void startInstall(downloadedPathRef.current)
+  }, [downloadUpdate, startInstall])
 
   let content: ReactNode
   if (!state) {
@@ -266,7 +347,16 @@ export default function App() {
     <>
       {content}
       {updateOpen && update ? (
-        <UpdateDialog current={__APP_VERSION__} release={update} onDownload={downloadUpdate} onClose={closeUpdate} />
+        <UpdateDialog
+          current={__APP_VERSION__}
+          release={update}
+          downloadStatus={updateDl.status}
+          progress={updateDl.progress}
+          error={updateDl.error}
+          onDownload={downloadUpdate}
+          onInstallAgain={installUpdateAgain}
+          onClose={closeUpdate}
+        />
       ) : null}
       {updateNotice ? (
         <div className="update-toast" role="status">

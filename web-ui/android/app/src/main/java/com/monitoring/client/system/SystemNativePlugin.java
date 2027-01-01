@@ -2,6 +2,7 @@ package com.monitoring.client.system;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -35,6 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class SystemNativePlugin extends Plugin {
     private static final String TAG = "SystemNative";
     private static final String UPDATE_DIR = "updates";
+    private static final String PREFS = "system_native";
+    private static final String KEY_PENDING_INSTALL = "pending_install";
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 30_000;
     /** 进度事件节流：约 8 次/秒，避免频繁跨桥。 */
@@ -221,13 +224,14 @@ public class SystemNativePlugin extends Plugin {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && !getContext().getPackageManager().canRequestPackageInstalls()) {
             pendingInstall = apk;
+            savePendingInstall(apk);
             try {
                 Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + getContext().getPackageName()));
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 getContext().startActivity(i);
             } catch (ActivityNotFoundException e) {
-                pendingInstall = null;
+                clearPendingInstall();
                 call.reject("无法打开安装权限设置");
                 return;
             }
@@ -237,6 +241,7 @@ public class SystemNativePlugin extends Plugin {
             call.resolve(result);
             return;
         }
+        clearPendingInstall();
         boolean started = launchInstaller(apk);
         result.put("started", started);
         result.put("needPermission", false);
@@ -246,16 +251,41 @@ public class SystemNativePlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
+        // 进程存活时用字段，进程被系统回收后从 SharedPreferences 恢复，避免用户授权返回后重新下载。
         File apk = pendingInstall;
         if (apk == null) {
+            apk = loadPendingInstall();
+        }
+        if (apk == null) {
+            return;
+        }
+        if (!apk.isFile()) {
+            clearPendingInstall();
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && !getContext().getPackageManager().canRequestPackageInstalls()) {
             return;
         }
-        pendingInstall = null;
+        clearPendingInstall();
         launchInstaller(apk);
+    }
+
+    private void savePendingInstall(File apk) {
+        getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_PENDING_INSTALL, apk.getAbsolutePath()).apply();
+    }
+
+    private File loadPendingInstall() {
+        String path = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_PENDING_INSTALL, null);
+        return path == null || path.isEmpty() ? null : new File(path);
+    }
+
+    private void clearPendingInstall() {
+        pendingInstall = null;
+        getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().remove(KEY_PENDING_INSTALL).apply();
     }
 
     private boolean launchInstaller(File apk) {

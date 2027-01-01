@@ -1,6 +1,7 @@
-// 客户端更新检查：直接读取 Gitee 发布仓的 Release 列表与正文 manifest。
-// 构建期 VITE_GITEE_REPO=owner/repo 指定发布仓；VITE_GITEE_API_BASE 可选（默认 Gitee v5，测试/镜像用）。
-// 检查失败静默返回 null，不阻塞 App。
+// 客户端更新检查：默认通过自有后端代理（/api/v1/gitee/...）读取 Gitee 发布仓 Release，
+// 由服务端带 token 查询并缓存，避免客户端出口 IP 被 Gitee 未认证限流。
+// 构建期 VITE_API_BASE 决定后端地址；VITE_GITEE_API_BASE 可显式覆盖（测试/镜像用）；
+// VITE_GITEE_REPO=owner/repo 指定发布仓。检查失败静默返回 null，不阻塞 App。
 export type UpdateChannel = 'stable' | 'test'
 
 export type UpdateRelease = {
@@ -26,7 +27,6 @@ export type HotRelease = {
 
 export type UpdateCandidate = UpdateRelease | HotRelease
 
-const DEFAULT_API_BASE = 'https://gitee.com/api/v5'
 const DEFAULT_REPO = 'kz_y/monitoring-releases'
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$/
@@ -35,7 +35,12 @@ const MANIFEST_RE = /```monitoring-update\s*([\s\S]*?)```/i
 const CHECK_TIMEOUT_MS = 8000
 
 function apiBase(): string {
-  return (import.meta.env.VITE_GITEE_API_BASE ?? DEFAULT_API_BASE).replace(/\/+$/, '')
+  const override = import.meta.env.VITE_GITEE_API_BASE
+  if (override !== undefined && override !== '') {
+    return override.replace(/\/+$/, '')
+  }
+  const host = (import.meta.env.VITE_API_BASE ?? '').replace(/\/+$/, '')
+  return `${host}/api/v1/gitee`
 }
 
 // 默认指向项目自己的发行仓；显式设置 VITE_GITEE_REPO='' 可关闭更新检查。

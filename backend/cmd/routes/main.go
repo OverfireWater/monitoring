@@ -43,6 +43,7 @@ func main() {
 		Live:        apihandler.NewLiveHandler(routesStubLiveService{}),
 		Health:      apihandler.NewHealthHandler(nil),
 		Enroll:      apihandler.NewEnrollHandler(nil),
+		Update:      apihandler.NewUpdateHandler(nil),
 		Ticket:      nil,
 		Log:         log,
 	}

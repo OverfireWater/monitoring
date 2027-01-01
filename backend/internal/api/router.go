@@ -27,6 +27,7 @@ type Deps struct {
 	Stream      *handler.StreamHandler
 	Health      *handler.HealthHandler
 	Enroll      *handler.EnrollHandler
+	Update      *handler.UpdateHandler
 	Ticket      httpapi.TicketVerifier
 	Audit       httpapi.AuditSink
 	Log         *slog.Logger
@@ -87,7 +88,22 @@ const credentialsBudget = 4
 // Routes 本分组全部路由。
 func Routes(d Deps) []Route {
 	list := append(enrollRoutes(d), deviceRoutes(d)...)
+	list = append(list, updateRoutes(d)...)
 	return append(list, streamRoutes(d, []gin.HandlerFunc{httpapi.DeviceTicket(d.Ticket)})...)
+}
+
+// updateRoutes 更新检查代理：公开路由（准入前也要能检查更新），token 与缓存都在服务端。
+func updateRoutes(d Deps) []Route {
+	return []Route{
+		{
+			Method: "GET", Path: "/gitee/repos/:owner/:repo/releases",
+			Handle: d.Update.Releases,
+		},
+		{
+			Method: "GET", Path: "/gitee/repos/:owner/:repo/releases/:id/attach_files",
+			Handle: d.Update.AttachFiles,
+		},
+	}
 }
 
 // streamRoutes 实时画面与云台：MJPEG 给浏览器/WebView 直接显示，云台走命令通道。
@@ -220,6 +236,8 @@ func credentialRoute(d Deps) Route {
 var TicketExempt = map[string]bool{
 	"GET /ping": true, "GET /health": true,
 	"POST /enroll": true, "POST /tickets": true, "POST /enroll/rebind": true,
+	"GET /gitee/repos/:owner/:repo/releases":                  true,
+	"GET /gitee/repos/:owner/:repo/releases/:id/attach_files": true,
 }
 
 // Register 挂载 /api/v1 分组。

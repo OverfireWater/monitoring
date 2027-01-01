@@ -21,6 +21,10 @@ type Config struct {
 	FFmpegPath  string
 	LiveHeight  string
 	LiveFPS     int
+	// Gitee 更新检查代理配置（token 只在服务端使用，不进客户端）。
+	GiteeAPIBase string
+	GiteeToken   string
+	GiteeRepo    string
 }
 
 // Load 读取 .env（若存在）再读环境变量；环境变量优先。
@@ -38,6 +42,9 @@ func Load() Config {
 		FFmpegPath:      getenv("FFMPEG_PATH", "ffmpeg"),
 		LiveHeight:      getenv("LIVE_HEIGHT", "360"),
 		LiveFPS:         atoiDefault(os.Getenv("LIVE_FPS"), 12),
+		GiteeAPIBase:    getenv("GITEE_API_BASE", "https://gitee.com/api/v5"),
+		GiteeToken:      getenv("GITEE_TOKEN", ""),
+		GiteeRepo:       getenv("GITEE_REPO", "kz_y/monitoring-releases"),
 	}
 }
 

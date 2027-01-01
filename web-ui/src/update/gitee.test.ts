@@ -254,6 +254,16 @@ describe('checkForUpdate', () => {
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/attach_files'))).toBe(true)
   })
 
+  it('未设置 VITE_GITEE_API_BASE 时走自有后端代理', async () => {
+    vi.stubEnv('VITE_GITEE_REPO', 'owner/release-repo')
+    vi.stubEnv('VITE_API_BASE', 'https://monitor.api.gzykzy.top/')
+    const fetchMock = mockReleases([fullRelease()])
+    await checkForUpdate('1.0.1', '1.0.1', 'stable')
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://monitor.api.gzykzy.top/api/v1/gitee/repos/owner/release-repo/releases?page=1&per_page=20',
+    )
+  })
+
   it('404/网络错误返回 null，不抛', async () => {
     vi.stubEnv('VITE_GITEE_REPO', 'owner/release-repo')
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"message":"Not Found"}', {status: 404})))

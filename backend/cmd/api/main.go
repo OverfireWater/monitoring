@@ -93,6 +93,9 @@ func newEngine(
 
 	livePipe, janitor := buildLivePipe(cfg, sessionRepo, settingsSvc, log)
 
+	if cfg.GiteeToken == "" {
+		log.Warn("GITEE_TOKEN 未配置：更新检查代理将匿名请求 Gitee，可能触发 IP 限流")
+	}
 	clientDeps := buildClientDeps(clientDepsIn{
 		deviceSvc:   apiservice.NewDeviceService(deviceRepo),
 		deviceRepo:  deviceRepo,
@@ -101,6 +104,7 @@ func newEngine(
 		clientRepo:  clientRepo,
 		settingsSvc: settingsSvc, auditRepo: auditRepo,
 		auditSink: auditSink, log: log, livePipe: livePipe,
+		updateSvc: apiservice.NewUpdateService(cfg.GiteeAPIBase, cfg.GiteeToken, cfg.GiteeRepo),
 	})
 	sessionSvc := adminservice.NewSessionService(adminRepo, auditRepo, log)
 	adminDeps := admin.Deps{
@@ -146,6 +150,7 @@ type clientDepsIn struct {
 	auditSink   audit.Sink
 	log         *slog.Logger
 	livePipe    apihandler.LivePipe
+	updateSvc   *apiservice.UpdateService
 }
 
 // buildClientDeps 组装客户端分组依赖（26 号起含实时会话与更新检查）。
@@ -167,6 +172,7 @@ func buildClientDeps(in clientDepsIn) api.Deps {
 		Enroll: apihandler.NewEnrollHandler(
 			apiservice.NewEnrollService(in.clientRepo).WithConfig(in.settingsSvc).WithAudit(in.auditRepo),
 		),
+		Update: apihandler.NewUpdateHandler(in.updateSvc),
 		Ticket: in.sessionRepo,
 		Audit:  in.auditSink,
 		Log:    in.log,

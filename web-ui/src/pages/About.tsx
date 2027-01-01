@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { openExternalUrl } from '../systemNative'
 import { currentHotState } from '../update/hot'
 
-const VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '1.0.7'
+const VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '1.0.8'
 const BUILD = typeof __APP_BUILD__ === 'string' && __APP_BUILD__ ? __APP_BUILD__ : '—'
 
 const LINKS = [

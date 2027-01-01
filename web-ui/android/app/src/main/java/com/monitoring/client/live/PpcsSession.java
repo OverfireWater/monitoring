@@ -18,6 +18,11 @@ final class PpcsSession implements Runnable {
     private static final int MAX_FRAME = 4 * 1024 * 1024;
     private static final int CONNECT_TRIES = 4;
     private static final long CONNECT_RETRY_MS = 600;
+    /** 多镜头副摄码流的 PPCS 读通道（原版 Connect.readLiveData 对 FakeThree 起 CH2 + CH5 两路）。 */
+    private static final byte CH_LIVE_SUB = 5;
+    private static final byte CH_LIVE_SUB2 = 6;
+    /** 对讲上行通道（原版 TalkChannel CH=1）。 */
+    private static final byte CH_TALK = 1;
 
     // 状态码：LivePlayerActivity 按这些状态更新提示文案。
     static final int STATE_CONNECTING = 0;
@@ -37,12 +42,23 @@ final class PpcsSession implements Runnable {
         int userId = 0;
         /** 多镜头通道：0 为主摄，1.. 副摄；liveStart 第三参。 */
         int channel = 0;
+        /** 镜头路数（后端 channel_count）：>1 时同时读 CH5（副摄）等读通道。 */
+        int channelCount = 1;
     }
 
     interface Listener {
         void onState(int state, String detail);
 
-        void onFrame(byte[] data, long pts);
+        /**
+         * 一帧 HEVC：ch 为 PPCS 读通道（2 主 / 5、6 副），sub 为 32B 头第 29 字节（原版 LiveAVFrame.sub）。
+         */
+        void onFrame(int ch, byte[] data, long pts, int sub);
+
+        /**
+         * 一帧音频：VFrameType==0（P2PKIT_VFRAME_OTHER）的帧即设备音频；
+         * codecId 取 32B 头 @24（AVCodecID，81 G711U / 82 G711A / 80 AAC / 84 PCM）。
+         */
+        void onAudio(int ch, byte[] data, int codecId, long pts);
 
         /** 命令通道应答：cmdType 为 PPCS IOTYPE 码，payload 为 24B 头之后的原始载荷。 */
         void onCmd(int cmdType, byte[] payload);
@@ -147,7 +163,13 @@ final class PpcsSession implements Runnable {
                 return;
             }
             listener.onState(STATE_STREAMING, "streaming");
-            readLoop();
+            if (cfg.channelCount > 1) {
+                startSubReader(CH_LIVE_SUB);
+                if (cfg.channelCount > 2) {
+                    startSubReader(CH_LIVE_SUB2);
+                }
+            }
+            readLoop(Cmd.CH_LIVE);
         } finally {
             closeSession();
             if (initialized) {
@@ -281,21 +303,33 @@ final class PpcsSession implements Runnable {
         return r;
     }
 
-    /** 读实时通道 CH=2：32B 头（len@4、pts@8 小端）+ body；每帧回调 onFrame。 */
-    private void readLoop() {
+    /** 副摄读通道（CH5/CH6）：与原版 LiveVideoChannel(5) 一致，起独立线程；读失败只停该路，不影响主路。 */
+    private void startSubReader(byte ch) {
+        Thread t = new Thread(() -> readLoop(ch), "ppcs-live-" + ch);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 读实时通道 ch（2 主 / 5、6 副）：32B 头（len@4、pts@8 小端、sub@29）+ body；每帧回调 onFrame。 */
+    private void readLoop(byte ch) {
         byte[] header = new byte[HEADER_LEN];
         int headerGot = 0;
         byte[] body = null;
         int bodyGot = 0;
         long frames = 0;
         long windowStart = System.currentTimeMillis();
+        boolean sub = ch != Cmd.CH_LIVE;
 
         while (running.get()) {
             if (headerGot < HEADER_LEN) {
                 int[] len = {HEADER_LEN - headerGot};
-                int ret = PPCS_APIs.PPCS_Read(session, Cmd.CH_LIVE, header, len, 2000);
+                int ret = PPCS_APIs.PPCS_Read(session, ch, header, len, 2000);
                 if (ret != 0 && ret != -3) {
                     if (running.get()) {
+                        if (sub) {
+                            Log.w(TAG, "sub channel " + ch + " read stopped ret=" + ret);
+                            return;
+                        }
                         fail("读取视频失败（返回码 " + ret + "）");
                     }
                     return;
@@ -320,9 +354,13 @@ final class PpcsSession implements Runnable {
             }
 
             int[] len = {body.length - bodyGot};
-            int ret = PPCS_APIs.PPCS_Read(session, Cmd.CH_LIVE, body, len, 2000);
+            int ret = PPCS_APIs.PPCS_Read(session, ch, body, len, 2000);
             if (ret != 0 && ret != -3) {
                 if (running.get()) {
+                    if (sub) {
+                        Log.w(TAG, "sub channel " + ch + " read stopped ret=" + ret);
+                        return;
+                    }
                     fail("读取视频失败（返回码 " + ret + "）");
                 }
                 return;
@@ -336,12 +374,19 @@ final class PpcsSession implements Runnable {
                 continue;
             }
             long pts = readIntLE(header, 8) & 0xFFFFFFFFL;
-            listener.onFrame(body, pts);
+            int subId = header[29] & 0xFF;
+            int vframeType = readIntLE(header, 12);
+            if (vframeType == 0) {
+                listener.onAudio(ch, body, readIntLE(header, 24), pts);
+            } else {
+                listener.onFrame(ch, body, pts, subId);
+            }
             frames++;
             if (frames % 100 == 0) {
                 long now = System.currentTimeMillis();
                 float fps = 100000f / Math.max(1, now - windowStart);
-                Log.i(TAG, "frames=" + frames + " fps=" + String.format(Locale.US, "%.1f", fps));
+                Log.i(TAG, "ch=" + ch + " frames=" + frames + " fps=" + String.format(Locale.US, "%.1f", fps)
+                        + " sub=" + subId);
                 windowStart = now;
             }
             headerGot = 0;
@@ -427,6 +472,11 @@ final class PpcsSession implements Runnable {
         writeCmd(Cmd.T_LIVE_START, Cmd.liveStart(cfg.resolution, 0, cfg.channel, padPwd()), true);
     }
 
+    /** 清晰度切换：更新起流用的 resolution（SDK StreamResolution 0..3），随后调用 restartLive 生效。 */
+    void setResolution(int resolution) {
+        cfg.resolution = resolution;
+    }
+
     int sendPtz(int action, int channel, int speed, int sub) {
         int s = session;
         if (s < 0) {
@@ -455,6 +505,35 @@ final class PpcsSession implements Runnable {
     /** 查询工作模式：RESP(1537) 的 aovFrameSeconds 非 0 即为 AOV 设备（原版 Connect.java:600-610）。 */
     int sendWorkMode() {
         return writeCmd(Cmd.T_WORK_MODE_REQ, Cmd.workMode(), true);
+    }
+
+    /** 对讲开始：IOCTRL_SPEAKER START（cmd 6，16B 缓冲）。 */
+    int speakerStart() {
+        return writeCmd(Cmd.T_SPEAKER_START, Cmd.speakerStart(), true);
+    }
+
+    /** 对讲结束：IOCTRL_SPEAKER STOP（cmd 7，4B 全零）。 */
+    int speakerStop() {
+        return writeCmd(Cmd.T_SPEAKER_STOP, Cmd.speakerStop(), true);
+    }
+
+    /** 监听设备音频：IOCTRL_AUDIO START（cmd 4，4B 通道号；原版 LiveViewModel.startLiveAudio 传 0）。 */
+    int audioStart() {
+        return writeCmd(Cmd.T_AUDIO_START, Cmd.audioControl(0), true);
+    }
+
+    /** 停止监听设备音频：IOCTRL_AUDIO STOP（cmd 5）。 */
+    int audioStop() {
+        return writeCmd(Cmd.T_AUDIO_STOP, Cmd.audioControl(0), true);
+    }
+
+    /** 上行对讲音频：写 PPCS 通道 1（原版 TalkChannel CH=1）。 */
+    int writeTalk(byte[] data) {
+        int s = session;
+        if (s < 0) {
+            return -1;
+        }
+        return PPCS_APIs.PPCS_Write(s, CH_TALK, data, data.length);
     }
 
     private void fail(String detail) {

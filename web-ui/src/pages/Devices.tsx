@@ -1,9 +1,9 @@
 // 设备列表页（14 号 M5，v2 设计稿 01）：按后台别名展示；进入拉一次、每 30 秒静默刷新。
 // 断网时回落到上次成功结果并标注「离线」（V5）。
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { api, ApiError } from '../api/http'
 import { ensureFreshTicket, isAuthLost } from '../admission'
-import Device from './Device'
+import { openLive } from '../openLive'
 import TabBar from './ui'
 import { getNativeThumbnail, nativeLiveAvailable } from '../liveNative'
 
@@ -29,7 +29,6 @@ type DeviceList = { items: DeviceItem[]; total: number; page: number; size: numb
 
 type Props = {
   onForbidden: () => void
-  holdAutoEnter: boolean
   onOpenMy: () => void
 }
 
@@ -75,21 +74,37 @@ function isOnline(d: DeviceItem): boolean {
   return deviceStateText(d) === '在线可用'
 }
 
-// 本次页面打开期间只在第一次成功拿到列表时自动进入（恰好 1 台）；切到「我的」再回来不重复进入。
-let autoEntered = false
-
-export default function Devices({ onForbidden, onOpenMy, holdAutoEnter }: Props) {
+export default function Devices({ onForbidden, onOpenMy }: Props) {
   const [data, setData] = useState<DeviceList | null>(null)
-  const [selected, setSelected] = useState<DeviceItem | null>(null)
   const [err, setErr] = useState('')
+  const [notice, setNotice] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [offline, setOffline] = useState(false)
   const [thumbs, setThumbs] = useState<Record<number, string>>({})
   const [pull, setPull] = useState(0)
   const [ptrRefreshing, setPtrRefreshing] = useState(false)
+  // 正在打开的那台设备 id（防止连点重复起播）；0 表示空闲。
+  const [opening, setOpening] = useState(0)
   const scrollRef = useRef<HTMLDivElement>(null)
   const pullRef = useRef(0)
   const suppressClickRef = useRef(false)
+  const noticeTimer = useRef<number | null>(null)
+
+  const showNotice = useCallback((msg: string) => {
+    setNotice(msg)
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
+    noticeTimer.current = window.setTimeout(() => {
+      setNotice('')
+      noticeTimer.current = null
+    }, 3000)
+  }, [])
+
+  useEffect(
+    () => () => {
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
+    },
+    [],
+  )
 
   const load = useCallback(async () => {
     setRefreshing(true)
@@ -241,7 +256,7 @@ export default function Devices({ onForbidden, onOpenMy, holdAutoEnter }: Props)
 
   // 首帧缩略图：仅 Android 原生壳内读取播放时缓存的首帧；浏览器/管理端无摄像头直连，返回占位。
   useEffect(() => {
-    if (!data || selected || !nativeLiveAvailable()) return
+    if (!data || !nativeLiveAvailable()) return
     void (async () => {
       const next: Record<number, string> = {}
       await Promise.all(data.items.map(async (d) => {
@@ -254,28 +269,34 @@ export default function Devices({ onForbidden, onOpenMy, holdAutoEnter }: Props)
       }))
       setThumbs(next)
     })()
-  }, [data, selected])
+  }, [data])
 
-  // 恰好 1 台时自动进入；更新检查/弹窗期间暂缓，弹窗关闭后再进入。
-  useEffect(() => {
-    if (holdAutoEnter || autoEntered || !data || data.items.length !== 1) return
-    autoEntered = true
-    setSelected(data.items[0])
-  }, [data, holdAutoEnter])
-
-  if (selected) {
-    return (
-      <Device
-        deviceId={selected.id}
-        alias={selected.alias}
-        canPtz={selected.supportsPtz && selected.ptzEnabled}
-        devType={selected.devType || ''}
-        channelCount={selected.channelCount}
-        onBack={() => setSelected(null)}
-        onForbidden={onForbidden}
-      />
-    )
-  }
+  // 卡片点击：直接取凭据并打开原生实时页；原生关闭后回到本列表（不经过中间页）。
+  const open = useCallback(async (d: DeviceItem) => {
+    if (opening) return
+    setOpening(d.id)
+    try {
+      const result = await openLive({
+        id: d.id,
+        alias: d.alias,
+        canPtz: d.supportsPtz && d.ptzEnabled,
+        devType: d.devType || '',
+        channelCount: d.channelCount,
+      })
+      if (!result.ok) {
+        if (result.forbidden) {
+          onForbidden()
+          return
+        }
+        showNotice(result.message)
+        return
+      }
+      // 原生播放页关闭后回到列表：刷新一次，首帧缩略图随之更新。
+      void load()
+    } finally {
+      setOpening(0)
+    }
+  }, [opening, onForbidden, showNotice, load])
 
   const onlineCount = data ? data.items.filter(isOnline).length : 0
   const totalCount = data ? data.items.length : 0
@@ -283,22 +304,7 @@ export default function Devices({ onForbidden, onOpenMy, holdAutoEnter }: Props)
   return (
     <main className="page">
       <header className="appbar">
-        <h1>设备</h1>
-        <button type="button" className="iconbtn" aria-label="刷新设备列表" onClick={() => void load()}>
-          <svg
-            className={refreshing ? 'spin' : undefined}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M20 11a8 8 0 1 0-2.34 5.66" />
-            <path d="M20 4v7h-7" />
-          </svg>
-        </button>
+        <h1>我的设备{data ? ` (${data.items.length})` : ''}</h1>
       </header>
       {data && (
         <div className="summary">
@@ -314,13 +320,10 @@ export default function Devices({ onForbidden, onOpenMy, holdAutoEnter }: Props)
       )}
       <div className="scroll" ref={scrollRef}>
         <div className={`ptr${pull > 0 ? ' pulling' : ''}${pull >= PTR_THRESHOLD ? ' armed' : ''}${ptrRefreshing ? ' refreshing' : ''}`}
-             style={{height: ptrRefreshing ? 56 : pull}} aria-hidden={!ptrRefreshing && pull === 0}>
-          <span className="ptr-drop" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 2.2C12 2.2 5 10 5 15a7 7 0 0 0 14 0c0-5-7-12.8-7-12.8z" />
-            </svg>
-          </span>
-          <span>{ptrRefreshing ? '正在刷新…' : pull >= PTR_THRESHOLD ? '松开刷新' : '下拉刷新'}</span>
+             style={{height: ptrRefreshing ? 56 : pull, '--ptr-p': Math.min(1, pull / PTR_THRESHOLD)} as CSSProperties}
+             aria-hidden={!ptrRefreshing && pull === 0}>
+          <span className="ptr-circle" role={ptrRefreshing ? 'progressbar' : undefined}
+                aria-label={ptrRefreshing ? '正在刷新' : undefined} />
         </div>
         {offline && (
           <div className="offline-bar" role="status">
@@ -328,6 +331,11 @@ export default function Devices({ onForbidden, onOpenMy, holdAutoEnter }: Props)
           </div>
         )}
         {err && <p className="error">{err}</p>}
+        {notice && (
+          <p className="error" role="alert">
+            {notice}
+          </p>
+        )}
         {!data && !err && (
           <div className="center-box">
             <span className="spinner" role="progressbar" aria-label="加载设备列表" />
@@ -351,35 +359,38 @@ export default function Devices({ onForbidden, onOpenMy, holdAutoEnter }: Props)
             return (
               <button
                 key={d.id}
-                  type="button"
-                  className={`dev-card ${on ? 'online' : 'offline'}`}
-                  aria-label={`打开 ${name} 实时画面`}
-                  onClick={() => {
-                    autoEntered = true
-                    setSelected(d)
-                  }}
-                >
-                  <span className="dev-thumb">
-                    {thumbs[d.id] ? (
-                      <img src={thumbs[d.id]} alt="" />
-                    ) : (
+                type="button"
+                className={`dev-card ${on ? 'online' : 'offline'}${thumbs[d.id] ? ' has-thumb' : ''}`}
+                aria-label={`打开 ${name} 实时画面`}
+                disabled={opening !== 0}
+                onClick={() => void open(d)}
+              >
+                <span className="dev-cover">
+                  {thumbs[d.id] ? (
+                    <img src={thumbs[d.id]} alt="" />
+                  ) : (
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <rect x="2.5" y="6" width="13" height="12" rx="3" />
                       <path d="M15.5 10.5l6-3.5v10l-6-3.5" />
                     </svg>
-                    )}
-                    <span className="sdot" />
+                  )}
+                  <span className="dev-badge">
+                    <span className="dot" />
+                    {on ? '在线' : '离线'}
                   </span>
-                  <span className="dev-main">
-                    <span className="dev-top">
-                      <span className="dev-name">{name}</span>
-                      <span className="dev-status">
-                        <span className="dot" />
-                        {on ? '在线' : '离线'}
-                      </span>
+                  <span className="dev-play" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M8 5.4v13.2L19.2 12z" />
+                    </svg>
+                  </span>
+                  <span className="dev-meta">
+                    <span className="dev-name">{name}</span>
+                    <span className="dev-sub">
+                      {opening === d.id ? '正在打开…' : deviceStateText(d)}
                     </span>
                   </span>
-                </button>
+                </span>
+              </button>
               )
             })}
           </div>

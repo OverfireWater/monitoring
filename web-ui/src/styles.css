@@ -72,20 +72,30 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .page.dark { background: var(--dark); color: #f2f4f7; }
 .scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: calc(16px + var(--safe-bottom)); overscroll-behavior-y: contain; }
 
-/* 设备列表下拉刷新：在线/离线统计下方、滚动内容顶部的「水滴」指示器 */
+/* 设备列表下拉刷新：常规圆圈指示器（无文字）。下拉时圆圈随进度放大并转半圈，
+   到阈值描边变绿提示松手；松手刷新后连续旋转。 */
 .ptr {
-  height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; gap: 8px;
-  color: var(--accent); font-size: 12px; font-weight: 600; letter-spacing: .02em;
-  transition: height .18s ease;
+  position: relative; height: 0; overflow: hidden; --ptr-p: 0;
+  transition: height .22s cubic-bezier(.22, 1, .36, 1);
 }
 .ptr.pulling { transition: none; }
-.ptr.armed { color: #087a45; }
-.ptr-drop { width: 18px; height: 18px; display: grid; place-items: center; flex: 0 0 18px; }
-.ptr-drop svg { width: 18px; height: 18px; display: block; }
-.ptr.refreshing .ptr-drop { animation: ptr-bounce .7s ease-in-out infinite; }
-@keyframes ptr-bounce {
-  0%, 100% { transform: translateY(0) scale(1); }
-  50% { transform: translateY(-3px) scale(1.08); }
+.ptr-circle {
+  position: absolute; left: 50%; top: 50%; width: 24px; height: 24px;
+  margin: -12px 0 0 -12px; box-sizing: border-box; border-radius: 50%;
+  border: 2.5px solid #e2e6ec; border-top-color: var(--accent);
+  transform: scale(calc(.6 + .4 * var(--ptr-p))) rotate(calc(180deg * var(--ptr-p)));
+  opacity: calc(.4 + .6 * var(--ptr-p));
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1), opacity .2s, border-color .2s;
+}
+.ptr.pulling .ptr-circle { transition: none; }
+.ptr.armed .ptr-circle { border-top-color: #12a565; }
+.ptr.refreshing .ptr-circle {
+  border-top-color: var(--accent); opacity: 1;
+  animation: ptr-spin .8s linear infinite;
+}
+@keyframes ptr-spin {
+  from { transform: scale(1) rotate(0deg); }
+  to { transform: scale(1) rotate(360deg); }
 }
 .screen-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: calc(28px + var(--safe-bottom)); }
 
@@ -105,7 +115,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .iconbtn:active { background: #e9ebef; }
 .iconbtn svg { width: 23px; height: 23px; }
-.spin { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* 在线/离线数量胶囊 */
@@ -153,30 +162,52 @@ button { font: inherit; color: inherit; cursor: pointer; }
 /* 设备列表：白色圆角卡 */
 .dev-list { padding: 0 16px; }
 .dev-card {
-  width: 100%; display: flex; gap: 14px; align-items: stretch; text-align: left;
-  border: 0; padding: 10px; margin-bottom: 12px;
+  width: 100%; display: block; text-align: left;
+  border: 0; padding: 10px; margin-bottom: 14px;
   background: var(--card); border-radius: 22px; box-shadow: var(--shadow); color: inherit;
 }
 .dev-card:active { transform: scale(.995); }
-.dev-thumb {
-  position: relative; width: 118px; height: 82px; flex: 0 0 118px; border-radius: 16px;
+.dev-card:disabled { opacity: .72; }
+.dev-cover {
+  /* WebView 版本偏旧（无 aspect-ratio）：用 padding-top 撑 16:10 高度 */
+  position: relative; width: 100%; height: 0; padding-top: 62.5%;
+  border-radius: 16px;
   overflow: hidden; background: linear-gradient(135deg, #0d1016, #27303d); color: #fff;
-  display: grid; place-items: center;
+  display: block;
 }
-.dev-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
-.dev-thumb svg { width: 28px; height: 28px; }
-.dev-thumb .sdot {
-  position: absolute; right: 8px; bottom: 8px; width: 9px; height: 9px; border-radius: 50%;
-  border: 2px solid rgba(13, 16, 22, .85); background: var(--green); box-shadow: 0 0 0 3px rgba(18, 183, 106, .18);
+.dev-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.dev-cover > svg {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 46px; height: 46px; opacity: .7;
 }
-.dev-card.offline .dev-thumb { background: #eceef2; color: #8a93a1; }
-.dev-card.offline .dev-thumb .sdot { background: #aab2bf; box-shadow: none; }
-.dev-main { flex: 1; min-width: 0; display: flex; align-items: center; text-align: left; }
-.dev-top { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 10px; }
-.dev-name { flex: 1; min-width: 0; font-size: 22px; line-height: 1.1; font-weight: 700; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dev-status { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; font-size: 13px; font-weight: 600; color: #087a45; white-space: nowrap; }
-.dev-card.offline .dev-status { color: #667085; }
-.dev-status .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.dev-badge {
+  position: absolute; left: 10px; top: 10px; display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px; border-radius: 999px; background: rgba(0, 0, 0, .45); color: #fff;
+  font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap;
+}
+.dev-badge .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+.dev-play {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 54px; height: 54px; border-radius: 50%; background: rgba(0, 0, 0, .42);
+  display: grid; place-items: center; color: #fff;
+}
+.dev-play svg { width: 24px; height: 24px; margin-left: 3px; }
+.dev-meta {
+  position: absolute; left: 12px; right: 12px; bottom: 10px;
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, .45);
+}
+.dev-name { font-size: 20px; line-height: 1.15; font-weight: 800; letter-spacing: -.02em; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-sub { font-size: 12px; line-height: 1.3; color: rgba(255, 255, 255, .82); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-card.offline .dev-cover { background: #eceef2; color: #8a93a1; }
+.dev-card.offline .dev-badge { background: rgba(255, 255, 255, .78); color: #475467; }
+.dev-card.offline .dev-badge .dot { background: #aab2bf; }
+.dev-card.offline .dev-play { background: rgba(11, 13, 18, .08); color: #667085; }
+.dev-card.offline .dev-name { color: var(--ink); text-shadow: none; }
+.dev-card.offline .dev-sub { color: var(--muted); }
+/* 有首帧缩略图时，文字统一用浅色（离线也不改成深色，避免压在画面上看不清） */
+.dev-card.has-thumb .dev-name { color: #fff; text-shadow: 0 1px 6px rgba(0, 0, 0, .45); }
+.dev-card.has-thumb .dev-sub { color: rgba(255, 255, 255, .82); }
 
 /* 底部 tabbar：设备 / 我的 */
 .tabbar {

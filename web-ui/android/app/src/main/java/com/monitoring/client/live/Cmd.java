@@ -36,6 +36,14 @@ final class Cmd {
     static final int T_WORK_MODE_REQ = 1536;
     static final int T_WORK_MODE_RESP = 1537;
 
+    // 对讲：IOCTRL_SPEAKER（原版 CMD.IOCTRL_SPEAKER：START=6 / STOP=7）。
+    static final int T_SPEAKER_START = 6;
+    static final int T_SPEAKER_STOP = 7;
+
+    // 监听设备音频：IOCTRL_AUDIO（原版 START=4 / STOP=5，4B 通道号；不开则设备不发音频帧）。
+    static final int T_AUDIO_START = 4;
+    static final int T_AUDIO_STOP = 5;
+
     private Cmd() {}
 
     static byte[] frame(int cmdType, byte[] payload) {
@@ -61,13 +69,21 @@ final class Cmd {
         return b.array();
     }
 
-    /** IOCTRL_LIVE start：resolution/streamType/channel i32 + extra@20（84B 带 64B 密码补零）。 */
+    /**
+     * IOCTRL_LIVE start，按原版 SDK `IOCTRL_LIVE.createBuffer(res, streamType, i, channel, pwd, userId)` 的布局：
+     * res i32@0 / streamType i32@4 / i i32@8（原版恒 0）/ 0 i32@12 / 通道单字节@16（0→224,1→196,2→164,3→100）
+     * / userId 低 16 位@18 / pwd@20（84B，不足补零）。通道不在 offset 8，见 CMD.java:110-140。
+     */
     static byte[] liveStart(int resolution, int streamType, int channel, byte[] extra) {
         int n = extra == null ? 20 : 84;
         ByteBuffer b = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN);
         b.putInt(resolution);
         b.putInt(streamType);
-        b.putInt(channel);
+        b.putInt(0);
+        b.putInt(0);
+        // channel=0 时与 SDK 5 参 createBuffer（不带通道）一致，字节留 0；>0 才写通道编码字节。
+        int chByte = channel == 1 ? 196 : channel == 2 ? 164 : channel == 3 ? 100 : 0;
+        b.put((byte) chByte);
         if (extra != null) {
             b.position(20);
             b.put(extra, 0, Math.min(extra.length, 64));
@@ -132,4 +148,42 @@ final class Cmd {
         b.putInt(0);
         return b.array();
     }
+
+    /** IOCTRL_SPEAKER start：原版 16B —— 0 / 82(G711A) / option / 0。 */
+    static byte[] speakerStart() {
+        ByteBuffer b = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(0);
+        b.putInt(82);
+        b.putInt(0);
+        b.putInt(0);
+        return b.array();
+    }
+
+    /** IOCTRL_SPEAKER stop：原版 4B 全零。 */
+    static byte[] speakerStop() {
+        ByteBuffer b = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(0);
+        return b.array();
+    }
+
+    /** 对讲上行音频帧：16B 头（AudioFrame.getDate()：flag / len / pts / type）+ G711A payload。 */
+    static byte[] talkFrame(byte[] g711, int len) {
+        ByteBuffer b = ByteBuffer.allocate(16 + len).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(AUDIO_FRAME_FLAG);
+        b.putInt(len);
+        b.putInt(0);
+        b.putInt(82);
+        b.put(g711, 0, len);
+        return b.array();
+    }
+
+    /** IOCTRL_AUDIO start/stop：原版 createBuffer(i) 固定 4B 通道号（LiveViewModel 传 0）。 */
+    static byte[] audioControl(int channel) {
+        ByteBuffer b = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(channel);
+        return b.array();
+    }
+
+    /** 原版 AVFrame.P2PKIT_AUDIO_FRAME_FLAG。 */
+    static final int AUDIO_FRAME_FLAG = 428216306;
 }

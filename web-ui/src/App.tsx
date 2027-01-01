@@ -44,8 +44,6 @@ export default function App() {
   const [updateChecking, setUpdateChecking] = useState(() => updateCheckEnabled())
   const [updateNotice, setUpdateNotice] = useState('')
   const noticeTimer = useRef<number | null>(null)
-  // 点了「下载」后本次启动不再自动进入实时页（避免浏览器下载时被原生播放页打断）。
-  const [suppressAutoEnter, setSuppressAutoEnter] = useState(false)
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
@@ -199,14 +197,10 @@ export default function App() {
   const closeUpdate = useCallback(() => setUpdateOpen(false), [])
   const downloadUpdate = useCallback(() => {
     if (!update) return
-    setSuppressAutoEnter(true)
     void openExternalUrl(update.apkUrl)
       .then(() => setUpdateOpen(false))
       .catch((e) => console.warn('open download failed:', e instanceof Error ? e.message : e))
   }, [update])
-
-  // 更新检查/弹窗期间暂缓「单设备自动进入实时」，否则弹窗会被原生播放页盖住。
-  const holdAutoEnter = updateChecking || updateOpen || suppressAutoEnter
 
   let content: ReactNode
   if (!state) {
@@ -265,7 +259,7 @@ export default function App() {
       />
     )
   } else {
-    content = <Devices onForbidden={onForbidden} holdAutoEnter={holdAutoEnter} onOpenMy={() => setTab('my')} />
+    content = <Devices onForbidden={onForbidden} onOpenMy={() => setTab('my')} />
   }
 
   return (

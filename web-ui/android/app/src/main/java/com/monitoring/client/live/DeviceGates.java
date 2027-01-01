@@ -46,7 +46,16 @@ final class DeviceGates {
             "41", "43", "60", "61", "219", "220"
     ));
 
+    // DeviceUtil.isFakeThree：假三目（三画面但只有两路真实码流，第 3 画面镜像 CH5）。
+    private static final Set<String> FAKE_THREE = new HashSet<>(Arrays.asList(
+            "28", "29", "30", "32", "87", "88"
+    ));
+
     private DeviceGates() {}
+
+    static boolean isFakeThree(String devType) {
+        return devType != null && FAKE_THREE.contains(devType);
+    }
 
     static boolean multiLensPtz(String devType) {
         return devType != null && MULTI_LENS_PTZ.contains(devType);

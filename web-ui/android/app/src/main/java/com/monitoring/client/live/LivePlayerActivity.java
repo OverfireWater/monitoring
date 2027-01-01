@@ -2,18 +2,31 @@ package com.monitoring.client.live;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.Manifest;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaScannerConnection;
+import android.media.MediaRecorder;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
@@ -41,7 +54,13 @@ import com.monitoring.client.R;
 import com.monitoring.client.system.SystemBars;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -134,7 +153,58 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     private int ptzSpeed = PTZ_SPEED;
     private int channelCount = 1;
     private int channel = 0;
+    /** 假三目（devType 28/29/30/32/87/88）：三画面但只有两路码流，第 3 画面镜像 CH5（原版 FakeThree 语义）。 */
+    private boolean fakeThree;
     private String currentStatus = "";
+
+    // 详情页（图二/图三）：清晰度、放大（横屏全屏）、展开画面多面板
+    private static final int DETAIL_BG = 0xFFF5F6F8;
+    private static final String[] QUALITY_LABELS = {"超高清", "高清", "标清", "流畅"};
+    /** 默认清晰度 = 超高清（STREAM_ULTRA=0，用户指定）。 */
+    private int quality = 0;
+    private boolean expanded;
+    private TextView qualityView;
+    private TextView tsView;
+    private final List<Panel> panels = new ArrayList<>();
+    private volatile long bytesInWindow;
+    private volatile int kbpsValue;
+
+    // 操作行（图二）：录像 / 截图 / 对讲 / 声音 / 云台 / 更多
+    private TextView recordBtn;
+    private TextView talkBtn;
+    private TextView soundBtn;
+    private StreamRecorder recorder;
+    private boolean recording;
+    private AudioPlayer audioPlayer;
+    private boolean soundOn;
+    private AudioRecord audioRecord;
+    private Thread talkThread;
+    private volatile boolean talking;
+    private static final int REQ_RECORD_AUDIO = 1001;
+    private static final int REQ_SAVE_MEDIA = 1002;
+    private boolean pendingSnapshot;
+    private boolean pendingRecordStart;
+    /** 对讲采样：8kHz 单声道 PCM16 → G711A（原版 Talk 帧 VFrameType=82）。 */
+    private static final int TALK_RATE = 8000;
+    private static final int TALK_FRAME_SAMPLES = 320;
+
+    /** 展开画面的一路面板：一路解码器 + 自己 SurfaceView（图三）。 */
+    private static final class Panel {
+        final int index;
+        final int ch;
+        SurfaceView sv;
+        volatile HevcDecoder decoder;
+        TextView ts;
+        TextView zoomLabel;
+        TextView ph;
+        int zoomNum;
+        boolean firstFrame;
+
+        Panel(int index, int ch) {
+            this.index = index;
+            this.ch = ch;
+        }
+    }
 
     // 变焦（原版 i_scale 本地数字缩放始终可用；设备协议 i_zoom 仅在 GET 有响应时叠加）：
     // currentZoomNum 0 即 1.0×，每档 0.25×。
@@ -229,10 +299,14 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
             long now = SystemClock.elapsedRealtime();
             long dt = now - fpsWindowStart;
             int frames = framesInWindow;
+            long bytes = bytesInWindow;
             framesInWindow = 0;
+            bytesInWindow = 0;
             fpsWindowStart = now;
             fpsValue = dt > 0 ? Math.round(frames * 1000f / dt) : 0;
+            kbpsValue = dt > 0 ? Math.round(bytes * 1000f / dt / 1024f) : 0;
             updateMetrics();
+            updateTimestamps();
             if (session != null && resumed && !unsupportedShown) {
                 handler.postDelayed(this, 1000);
             }
@@ -253,6 +327,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         if (devType == null) {
             devType = "";
         }
+        fakeThree = DeviceGates.isFakeThree(devType);
         canPtz = getIntent().getBooleanExtra(EXTRA_CAN_PTZ, false);
         forceNoHevc = getIntent().getBooleanExtra(EXTRA_FORCE_NO_HEVC, false);
         forceAov = getIntent().getBooleanExtra(EXTRA_FORCE_AOV, false);
@@ -322,12 +397,13 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
 
     // ---------------------------------------------------------------- 覆盖层
 
-    /** 移除除 SurfaceView 外的覆盖层，按当前方向、云台面板、通道与连接状态重建。 */
+    /** 移除除 SurfaceView 外的覆盖层，按当前方向、面板、通道与连接状态重建。 */
     private void rebuildOverlay() {
         if (root == null || surfaceView == null) {
             return;
         }
         landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        releasePanels();
         for (int i = root.getChildCount() - 1; i >= 0; i--) {
             View child = root.getChildAt(i);
             if (child != surfaceView) {
@@ -337,6 +413,11 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         ptzEntry = null;
         metricsView = null;
         statusView = null;
+        qualityView = null;
+        tsView = null;
+        recordBtn = null;
+        talkBtn = null;
+        soundBtn = null;
         ptzDirs = new ImageView[0];
         speedViews = new TextView[0];
         zoomValueView = null;
@@ -347,22 +428,984 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         zoomSupported = forceZoomProtocol;
 
         if (unsupportedShown) {
+            root.setBackgroundColor(Color.BLACK);
+            layoutSurfaceFullscreen();
             addTopBar(false);
             addStatus(NO_HEVC_TEXT, true);
             return;
         }
-        addTopBar(ptzPanelOpen);
-        if (!landscape && channelCount > 1) {
-            addSubcamsPortrait();
+        if (landscape) {
+            // 横屏 / 放大：全屏视频 + 覆盖层（原有交互）
+            root.setBackgroundColor(Color.BLACK);
+            layoutSurfaceFullscreen();
+            addTopBar(ptzPanelOpen);
+            if (ptzPanelOpen) {
+                addPtzPanel();
+            } else {
+                addLiveBottom();
+            }
+            addStatus(currentStatus, !firstFrameLogged && currentStatus != null && !currentStatus.isEmpty());
+            applyPtzEnabledUi();
+            return;
+        }
+        // 竖屏详情页（图二/图三）：上面是监控区域，下面是对应的监控操作
+        root.setBackgroundColor(DETAIL_BG);
+        int topH = dp(56);
+        int videoH = Math.round(getResources().getDisplayMetrics().widthPixels * 9f / 16f);
+        addDetailTopBar(topH);
+        if (expanded && channelCount > 1) {
+            // 图三：多路面板竖排；主 Surface 压成 1px 保活（不销毁 Surface，避免断流）
+            layoutSurface(topH, 1);
+            addExpandedPanels(topH);
+            addControlRow(0, true);
+        } else {
+            layoutSurface(topH, videoH);
+            addVideoOverlay(topH, videoH);
+            addControlRow(topH + videoH, false);
+            addOpsRow(topH + videoH + dp(48));
         }
         if (ptzPanelOpen) {
             addPtzPanel();
-        } else {
-            addLiveBottom();
         }
-        boolean showStatus = !firstFrameLogged && currentStatus != null && !currentStatus.isEmpty();
-        addStatus(currentStatus, showStatus);
+        addStatus(currentStatus, !firstFrameLogged && currentStatus != null && !currentStatus.isEmpty());
         applyPtzEnabledUi();
+    }
+
+    private void releasePanels() {
+        for (Panel p : panels) {
+            HevcDecoder d = p.decoder;
+            p.decoder = null;
+            if (d != null) {
+                d.release();
+            }
+            p.sv = null;
+            p.ts = null;
+            p.zoomLabel = null;
+        }
+        panels.clear();
+    }
+
+    private static int clampQuality(int q) {
+        return q < 0 || q >= QUALITY_LABELS.length ? 2 : q;
+    }
+
+    /**
+     * 镜头序号 → PPCS 读通道：0 主摄=CH2，1=CH5，2=CH6（原版 Connect.readLiveData 多路口径）。
+     * 假三目（devType 29 等）第 3 路没有独立码流：原版 sureReadLive2Data 里 mediaInterface_2.addRenderBufferMedia(mediaInterface_3)，
+     * 第 3 画面直接渲染 CH5 的同一份解码结果；这里同样把第 3 路映射回 CH5。
+     */
+    private int ppcsChannelOf(int index) {
+        if (index <= 0) {
+            return Cmd.CH_LIVE;
+        }
+        if (index == 1) {
+            return 5;
+        }
+        return fakeThree ? 5 : 6;
+    }
+
+    /** 竖屏详情：SurfaceView 放到顶栏下方，16:9 高度。 */
+    private void layoutSurface(int topMarginPx, int heightPx) {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, heightPx, Gravity.TOP);
+        lp.topMargin = topMarginPx;
+        surfaceView.setLayoutParams(lp);
+    }
+
+    private void layoutSurfaceFullscreen() {
+        surfaceView.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    /** 详情页顶栏：返回 + 别名 + 实时胶囊（浅色底）。 */
+    private void addDetailTopBar(int heightPx) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(6), 0, dp(12), 0);
+        bar.setBackgroundColor(Color.WHITE);
+        bar.setClipChildren(false);
+
+        bar.addView(iconButtonTinted(R.drawable.ic_live_back, 24, INK, "返回", this::handleBack));
+        TextView name = tv(alias, 20, INK, true);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setMaxWidth(dp(190));
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        nlp.leftMargin = dp(4);
+        bar.addView(name, nlp);
+        if (channelCount > 1) {
+            addMainMark(bar);
+        }
+
+        View spacer = new View(this);
+        bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        TextView setBtn = tv("设置", 14, INK, true);
+        setBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        setBtn.setBackground(porcelain(0xFFF2F5FA, 10));
+        softShadow(setBtn, 2);
+        setBtn.setContentDescription("设置");
+        setBtn.setOnClickListener(v -> showSettingsDialog());
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.rightMargin = dp(8);
+        bar.addView(setBtn, slp);
+        bar.addView(liveChip());
+        root.addView(bar, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, heightPx, Gravity.TOP));
+    }
+
+    private View iconButtonTinted(int res, int iconSizeDp, int tint, String desc, Runnable onClick) {
+        FrameLayout f = new FrameLayout(this);
+        f.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        f.setContentDescription(desc);
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(res);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setColorFilter(tint);
+        f.addView(iv, new FrameLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp), Gravity.CENTER));
+        f.setOnClickListener(v -> onClick.run());
+        return f;
+    }
+
+    /** 视频区覆盖层：左上「展开画面」、底部中央变焦 − 1x +、右下时间戳（图二/图三）。 */
+    private void addVideoOverlay(int top, int videoH) {
+        FrameLayout box = new FrameLayout(this);
+        FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, videoH, Gravity.TOP);
+        boxLp.topMargin = top;
+
+        if (channelCount > 1) {
+            box.addView(expandButton("展开画面", v -> toggleExpanded()), topLeftMargin(dp(10), dp(8)));
+        }
+
+        LinearLayout zoom = buildZoomRow();
+        FrameLayout.LayoutParams zlp = new FrameLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(36),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        zlp.bottomMargin = dp(8);
+        box.addView(zoom, zlp);
+
+        tsView = tv("", 12, 0xCCFFFFFF, false);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END);
+        tlp.rightMargin = dp(10);
+        tlp.bottomMargin = dp(10);
+        box.addView(tsView, tlp);
+
+        root.addView(box, boxLp);
+    }
+
+    private FrameLayout.LayoutParams topLeftMargin(int left, int top) {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START);
+        lp.leftMargin = left;
+        lp.topMargin = top;
+        return lp;
+    }
+
+    private TextView expandButton(String label, View.OnClickListener l) {
+        TextView b = tv(label, 12, WHITE, true);
+        b.setPadding(dp(10), dp(5), dp(10), dp(5));
+        b.setBackground(shape(0x66000000, 12, 0, 0));
+        b.setOnClickListener(l);
+        b.setContentDescription(label);
+        return b;
+    }
+
+    /** 变焦行：− 1.0× +（本地数字缩放；原版 i_scale 每档 0.25×）。 */
+    private LinearLayout buildZoomRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(shape(0x66000000, 14, 0, 0));
+        row.setPadding(dp(4), 0, dp(4), 0);
+
+        TextView minus = zoomButton("−");
+        zoomMinusView = minus;
+        bindZoomLongPress(minus, -1);
+        row.addView(minus, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        TextView val = tv(formatZoom(), 13, WHITE, true);
+        val.setGravity(Gravity.CENTER);
+        zoomValueView = val;
+        row.addView(val, new LinearLayout.LayoutParams(dp(52), dp(32)));
+        TextView plus = zoomButton("+");
+        zoomPlusView = plus;
+        bindZoomLongPress(plus, 1);
+        row.addView(plus, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        return row;
+    }
+
+    /** 视频下方信息条：清晰度（超高清/高清/标清/流畅）+ 码率 + 放大（横屏全屏）。 */
+    private void addControlRow(int top, boolean atBottom) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), 0, dp(12), 0);
+        row.setBackgroundColor(DETAIL_BG);
+        row.setClipChildren(false);
+
+        qualityView = tv(QUALITY_LABELS[clampQuality(quality)], 14, INK, true);
+        qualityView.setPadding(dp(10), dp(5), dp(10), dp(5));
+        qualityView.setBackground(porcelain(0xFFFFFFFF, 10));
+        softShadow(qualityView, 2);
+        qualityView.setOnClickListener(v -> showQualityDialog());
+        qualityView.setContentDescription("清晰度");
+        row.addView(qualityView);
+
+        View spacer = new View(this);
+        row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        metricsView = tv("", 13, 0xFF4A5361, false);
+        metricsView.setText(buildMetricsText());
+        row.addView(metricsView);
+
+        TextView zoomOut = tv("放大", 14, INK, true);
+        zoomOut.setPadding(dp(10), dp(5), dp(10), dp(5));
+        zoomOut.setBackground(porcelain(0xFFFFFFFF, 10));
+        softShadow(zoomOut, 2);
+        zoomOut.setOnClickListener(v -> toggleOrientation());
+        zoomOut.setContentDescription("放大");
+        LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        zlp.leftMargin = dp(8);
+        row.addView(zoomOut, zlp);
+
+        FrameLayout.LayoutParams rowLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(48), atBottom ? Gravity.BOTTOM : Gravity.TOP);
+        if (!atBottom) {
+            rowLp.topMargin = top;
+        }
+        root.addView(row, rowLp);
+    }
+
+    /**
+     * 操作区：3 列 × 2 行卡片（录像 / 截图 / 对讲 / 声音 / 云台 / 更多）。
+     * 原 6 个按钮挤一行（宽约 50dp）且无内边距；改为每格 ~104dp 宽、56dp 高，格间 8dp，页边 16dp。
+     */
+    private void addOpsRow(int top) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(16), dp(4), dp(16), 0);
+        col.setBackgroundColor(DETAIL_BG);
+        // 瓷面卡片靠外投影出层次，父容器不能把投影裁掉。
+        col.setClipChildren(false);
+        col.setClipToPadding(false);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setClipChildren(false);
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setClipChildren(false);
+
+        recordBtn = opButton("录像", R.drawable.ic_op_record, v -> toggleRecord());
+        row1.addView(recordBtn, opLp());
+        row1.addView(opButton("截图", R.drawable.ic_op_shot, v -> snapshot()), opLp());
+        talkBtn = opButton("对讲", R.drawable.ic_op_talk, v -> toggleTalk());
+        row1.addView(talkBtn, opLp());
+
+        soundBtn = opButton("声音", R.drawable.ic_op_sound, v -> toggleSound());
+        row2.addView(soundBtn, opLp());
+        if (ptzEntryVisible()) {
+            TextView ptz = opButton("云台", R.drawable.ic_ptz_menu, v -> openPtzPanel());
+            ptzEntry = ptz;
+            row2.addView(ptz, opLp());
+        } else {
+            row2.addView(new View(this), opLp());
+        }
+        row2.addView(opButton("更多", R.drawable.ic_op_more, v -> showMoreDialog()), opLp());
+
+        col.addView(row1, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        col.addView(row2, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams colLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        colLp.topMargin = top;
+        root.addView(col, colLp);
+        refreshOpButtons();
+    }
+
+    /** 操作格：宽等分、高 74dp、四边留 4dp（相邻格合成 8dp 间距）。 */
+    private LinearLayout.LayoutParams opLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(74), 1f);
+        lp.leftMargin = dp(4);
+        lp.rightMargin = dp(4);
+        lp.topMargin = dp(4);
+        lp.bottomMargin = dp(4);
+        return lp;
+    }
+
+    /** 操作格：瓷石质感底（圆角 16dp），图标 28dp 在上、文字 14sp 在下，上下各 8dp 内边距。 */
+    private TextView opButton(String label, int iconRes, View.OnClickListener l) {
+        TextView b = tv(label, 14, INK, true);
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(false);
+        b.setCompoundDrawablesWithIntrinsicBounds(0, iconRes, 0, 0);
+        b.setCompoundDrawablePadding(dp(6));
+        b.setCompoundDrawableTintList(ColorStateList.valueOf(INK));
+        b.setPadding(dp(6), dp(8), dp(6), dp(8));
+        b.setBackground(porcelain(0xFFFFFFFF, 16));
+        softShadow(b, 4);
+        b.setContentDescription(label);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    /** 操作行状态样式：录像/对讲激活变红底白字，声音开启变蓝底白字。 */
+    private void refreshOpButtons() {
+        styleToggle(recordBtn, recording, 0xFFE53935);
+        styleToggle(talkBtn, talking, 0xFFE53935);
+        styleToggle(soundBtn, soundOn, ACCENT);
+    }
+
+    private void styleToggle(TextView b, boolean on, int color) {
+        if (b == null) {
+            return;
+        }
+        b.setTextColor(on ? WHITE : INK);
+        b.setCompoundDrawableTintList(ColorStateList.valueOf(on ? WHITE : INK));
+        b.setBackground(porcelain(on ? color : 0xFFFFFFFF, 16));
+    }
+
+    // ------------------------------------------------------------- 录像 / 截图 / 对讲 / 声音
+
+    /** 录像：把当前视角的 HEVC 流直接封成 MP4（不重编码）。 */
+    private void toggleRecord() {
+        if (recording) {
+            stopRecord(true);
+        } else {
+            startRecord();
+        }
+    }
+
+    private void startRecord() {
+        if (!StreamRecorder.supported()) {
+            toast("本机系统版本不支持录像（需 Android 7.0+）");
+            return;
+        }
+        if (needsLegacyStorage()) {
+            pendingRecordStart = true;
+            requestPermissions(new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_SAVE_MEDIA);
+            return;
+        }
+        if (recorder != null) {
+            recorder.stop();
+            recorder = null;
+        }
+        File dir = getExternalFilesDir(Environment.DIRECTORY_MOVIES);
+        if (dir == null) {
+            dir = getFilesDir();
+        }
+        if (!dir.exists() && !dir.mkdirs()) {
+            toast("录像目录不可用");
+            return;
+        }
+        File out = new File(dir, "monitoring-" + stamp() + ".mp4");
+        HevcDecoder d = decoder;
+        recorder = new StreamRecorder(out, d != null ? d.getWidth() : 0, d != null ? d.getHeight() : 0);
+        recording = true;
+        Log.i(TAG, "record start " + out.getAbsolutePath());
+        refreshOpButtons();
+    }
+
+    private void stopRecord(boolean toastIt) {
+        StreamRecorder r = recorder;
+        recorder = null;
+        boolean was = recording;
+        recording = false;
+        refreshOpButtons();
+        if (r == null) {
+            return;
+        }
+        r.stop();
+        File tmp = r.file();
+        Log.i(TAG, "record stopped " + tmp.getAbsolutePath() + " bytes=" + r.bytes());
+        publishRecording(tmp, tmp.getName(), toastIt && was);
+    }
+
+    /** 把录好的 MP4 搬进系统相册（Movies/Monitoring），成功后删掉应用私有临时文件。 */
+    private void publishRecording(File tmp, String name, boolean announce) {
+        final Context app = getApplicationContext();
+        new Thread(() -> {
+            String saved;
+            try {
+                saved = saveVideoToGallery(app, tmp, name);
+            } catch (Exception e) {
+                Log.w(TAG, "record save failed: " + e);
+                saved = null;
+            }
+            if (saved == null) {
+                postToast(announce, "录像保存失败");
+                return;
+            }
+            if (!tmp.delete()) {
+                Log.w(TAG, "record temp delete failed " + tmp.getAbsolutePath());
+            }
+            Log.i(TAG, "record saved " + saved);
+            postToast(announce, "录像已保存到相册：" + name);
+        }, "record-save").start();
+    }
+
+    private void postToast(boolean show, String msg) {
+        if (show) {
+            handler.post(() -> toast(msg));
+        }
+    }
+
+    /** 写入系统媒体库（相册可见）：API 29+ 走 MediaStore 无需权限；更早写公共目录并通知媒体扫描。 */
+    private static String saveVideoToGallery(Context ctx, File src, String name) throws IOException {
+        ContentResolver resolver = ctx.getContentResolver();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Video.Media.DISPLAY_NAME, name);
+            v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+            v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Monitoring");
+            v.put(MediaStore.Video.Media.IS_PENDING, 1);
+            Uri uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+            if (uri == null) {
+                throw new IOException("MediaStore insert returned null");
+            }
+            try {
+                try (InputStream in = new FileInputStream(src);
+                     OutputStream os = resolver.openOutputStream(uri)) {
+                    if (os == null) {
+                        throw new IOException("openOutputStream returned null");
+                    }
+                    copyStream(in, os);
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Video.Media.IS_PENDING, 0);
+                resolver.update(uri, done, null, null);
+                return uri.toString();
+            } catch (IOException e) {
+                resolver.delete(uri, null, null);
+                throw e;
+            }
+        }
+        File dir = new File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Monitoring");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("mkdirs failed " + dir);
+        }
+        File out = new File(dir, name);
+        try (InputStream in = new FileInputStream(src); OutputStream os = new FileOutputStream(out)) {
+            copyStream(in, os);
+        }
+        MediaScannerConnection.scanFile(ctx, new String[] {out.getAbsolutePath()},
+                new String[] {"video/mp4"}, null);
+        return out.getAbsolutePath();
+    }
+
+    private static void copyStream(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+        }
+    }
+
+    private String stamp() {
+        return new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+    }
+
+    /** 截图：PixelCopy 取当前 Surface 帧，存到系统相册（Pictures/Monitoring）。 */
+    private void snapshot() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            toast("本机系统版本不支持截图（需 Android 7.0+）");
+            return;
+        }
+        if (needsLegacyStorage()) {
+            pendingSnapshot = true;
+            requestPermissions(new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_SAVE_MEDIA);
+            return;
+        }
+        if (surfaceView == null || surfaceView.getWidth() <= 0 || surfaceView.getHeight() <= 0) {
+            toast("画面还没准备好");
+            return;
+        }
+        try {
+            Bitmap shot = Bitmap.createBitmap(surfaceView.getWidth(), surfaceView.getHeight(),
+                    Bitmap.Config.ARGB_8888);
+            PixelCopy.request(surfaceView, shot, result -> {
+                if (result != PixelCopy.SUCCESS) {
+                    toast("截图失败");
+                    return;
+                }
+                saveSnapshot(shot);
+            }, handler);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "snapshot failed: " + e.getMessage());
+            toast("截图失败");
+        }
+    }
+
+    private void saveSnapshot(Bitmap shot) {
+        String name = "monitoring-" + stamp() + ".jpg";
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                v.put(MediaStore.Images.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_PICTURES + "/Monitoring");
+                v.put(MediaStore.Images.Media.IS_PENDING, 1);
+                Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) {
+                    throw new IOException("MediaStore insert returned null");
+                }
+                try {
+                    try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                        if (os == null || !shot.compress(Bitmap.CompressFormat.JPEG, 92, os)) {
+                            throw new IOException("write failed");
+                        }
+                    }
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    getContentResolver().update(uri, done, null, null);
+                } catch (IOException e) {
+                    getContentResolver().delete(uri, null, null);
+                    throw e;
+                }
+                Log.i(TAG, "snapshot saved " + uri);
+            } else {
+                File dir = new File(Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES), "Monitoring");
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw new IOException("mkdirs failed " + dir);
+                }
+                File out = new File(dir, name);
+                try (FileOutputStream fos = new FileOutputStream(out)) {
+                    if (!shot.compress(Bitmap.CompressFormat.JPEG, 92, fos)) {
+                        throw new IOException("write failed");
+                    }
+                }
+                MediaScannerConnection.scanFile(this, new String[] {out.getAbsolutePath()},
+                        new String[] {"image/jpeg"}, null);
+                Log.i(TAG, "snapshot saved " + out.getAbsolutePath());
+            }
+            toast("截图已保存到相册：" + name);
+        } catch (Exception e) {
+            Log.w(TAG, "snapshot save failed: " + e);
+            toast("截图保存失败");
+        }
+    }
+
+    /** Android 9 及以下写公共相册目录要 WRITE_EXTERNAL_STORAGE；Android 10+ 走 MediaStore 无需权限。 */
+    private boolean needsLegacyStorage() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        != PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** 对讲：AudioRecord 采 8k PCM → G711A → 16B AudioFrame 头 → PPCS CH1；cmd 6/7 起停。 */
+    private void toggleTalk() {
+        if (talking) {
+            stopTalk();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO);
+            return;
+        }
+        startTalk();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_SAVE_MEDIA) {
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                if (pendingSnapshot) {
+                    snapshot();
+                }
+                if (pendingRecordStart) {
+                    startRecord();
+                }
+            } else {
+                toast("需要存储权限才能保存到相册");
+            }
+            pendingSnapshot = false;
+            pendingRecordStart = false;
+            return;
+        }
+        if (requestCode != REQ_RECORD_AUDIO) {
+            return;
+        }
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startTalk();
+        } else {
+            toast("需要麦克风权限才能对讲");
+        }
+    }
+
+    private void startTalk() {
+        PpcsSession s = session;
+        if (s == null) {
+            toast("尚未连接");
+            return;
+        }
+        if (talking) {
+            return;
+        }
+        int minBuf = AudioRecord.getMinBufferSize(TALK_RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        try {
+            audioRecord = new AudioRecord(MediaRecorder.AudioSource.MIC, TALK_RATE,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    Math.max(minBuf, TALK_FRAME_SAMPLES * 2 * 4));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "talk record init failed: " + e);
+            toast("麦克风不可用");
+            return;
+        }
+        if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+            audioRecord.release();
+            audioRecord = null;
+            toast("麦克风不可用");
+            return;
+        }
+        int ret = s.speakerStart();
+        Log.i(TAG, "talk start ret=" + ret);
+        talking = true;
+        audioRecord.startRecording();
+        talkThread = new Thread(this::talkLoop, "live-talk");
+        talkThread.setDaemon(true);
+        talkThread.start();
+        refreshOpButtons();
+    }
+
+    private void talkLoop() {
+        short[] pcm = new short[TALK_FRAME_SAMPLES];
+        long frames = 0;
+        while (talking) {
+            AudioRecord r = audioRecord;
+            PpcsSession s = session;
+            if (r == null || s == null) {
+                return;
+            }
+            int n = r.read(pcm, 0, pcm.length);
+            if (n <= 0) {
+                continue;
+            }
+            byte[] g711 = AudioPlayer.encodeAlaw(pcm, n);
+            int ret = s.writeTalk(Cmd.talkFrame(g711, n));
+            frames++;
+            if (frames % 25 == 1) {
+                Log.i(TAG, "talk frames=" + frames + " ret=" + ret + " len=" + n);
+            }
+        }
+    }
+
+    private void stopTalk() {
+        if (!talking) {
+            return;
+        }
+        talking = false;
+        Thread t = talkThread;
+        talkThread = null;
+        if (t != null) {
+            t.interrupt();
+        }
+        AudioRecord r = audioRecord;
+        audioRecord = null;
+        if (r != null) {
+            try {
+                r.stop();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "talk stop: " + e.getMessage());
+            }
+            try {
+                r.release();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "talk release: " + e.getMessage());
+            }
+        }
+        PpcsSession s = session;
+        if (s != null) {
+            int ret = s.speakerStop();
+            Log.i(TAG, "talk stop ret=" + ret);
+        }
+        refreshOpButtons();
+    }
+
+    private void toggleSound() {
+        if (soundOn) {
+            stopSound();
+            return;
+        }
+        PpcsSession s = session;
+        if (s == null) {
+            toast("尚未连接");
+            return;
+        }
+        if (audioPlayer == null) {
+            audioPlayer = new AudioPlayer();
+        }
+        audioPlayer.start();
+        soundOn = true;
+        // 原版 startLiveAudio：IOCTRL_AUDIO START（cmd 4，通道 0）；不发这条设备不会推音频帧。
+        int ret = s.audioStart();
+        Log.i(TAG, "audio start ret=" + ret);
+        refreshOpButtons();
+    }
+
+    private void stopSound() {
+        boolean was = soundOn;
+        soundOn = false;
+        AudioPlayer p = audioPlayer;
+        audioPlayer = null;
+        if (p != null) {
+            p.stop();
+        }
+        if (was) {
+            PpcsSession s = session;
+            if (s != null) {
+                int ret = s.audioStop();
+                Log.i(TAG, "audio stop ret=" + ret);
+            }
+        }
+        refreshOpButtons();
+    }
+
+    // ------------------------------------------------------------- 更多 / 设置
+
+    private void showMoreDialog() {
+        List<String> items = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        if (channelCount > 1) {
+            items.add("视角");
+            actions.add(this::showChannelDialog);
+        }
+        items.add("清晰度");
+        actions.add(this::showQualityDialog);
+        items.add("重连");
+        actions.add(this::reconnectLive);
+        items.add("云台方向翻转");
+        actions.add(this::openDirectionDialog);
+        if (calibrationVisible()) {
+            items.add("云台校准");
+            actions.add(this::startCalibration);
+        }
+        items.add("设备信息");
+        actions.add(this::showDeviceInfoDialog);
+        new AlertDialog.Builder(this)
+                .setTitle("更多")
+                .setItems(items.toArray(new String[0]), (d, which) -> actions.get(which).run())
+                .show();
+    }
+
+    private void showSettingsDialog() {
+        List<String> items = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        items.add("设备信息");
+        actions.add(this::showDeviceInfoDialog);
+        items.add("清晰度");
+        actions.add(this::showQualityDialog);
+        items.add("云台方向翻转");
+        actions.add(this::openDirectionDialog);
+        if (calibrationVisible()) {
+            items.add("云台校准");
+            actions.add(this::startCalibration);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("设置")
+                .setItems(items.toArray(new String[0]), (d, which) -> actions.get(which).run())
+                .show();
+    }
+
+    private void showDeviceInfoDialog() {
+        String didMask = did == null ? "" : (did.length() <= 8
+                ? did : did.substring(0, 4) + "****" + did.substring(did.length() - 4));
+        String msg = "别名：" + alias
+                + "\n设备号：" + didMask
+                + "\n设备类型：" + devType
+                + "\n镜头数：" + channelCount
+                + "\n清晰度：" + QUALITY_LABELS[clampQuality(quality)]
+                + "\n版本：" + BuildConfig.VERSION_NAME;
+        new AlertDialog.Builder(this)
+                .setTitle("设备信息")
+                .setMessage(msg)
+                .setPositiveButton("知道了", (d, w) -> d.dismiss())
+                .show();
+    }
+
+    /** 清晰度弹窗：0 超高清 / 1 高清 / 2 标清 / 3 流畅（SDK StreamResolution）。 */
+    private void showQualityDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("清晰度")
+                .setSingleChoiceItems(QUALITY_LABELS, clampQuality(quality), (d, which) -> {
+                    d.dismiss();
+                    if (which != quality) {
+                        applyQuality(which);
+                    }
+                })
+                .show();
+    }
+
+    private void applyQuality(int q) {
+        // 清晰度切换会重起流，录制中的文件先收尾（分辨率变了同一轨道写不了）
+        stopRecord(false);
+        quality = clampQuality(q);
+        if (qualityView != null) {
+            qualityView.setText(QUALITY_LABELS[quality]);
+        }
+        Log.i(TAG, "quality=" + quality);
+        PpcsSession s = session;
+        if (s != null) {
+            s.setResolution(quality);
+            s.restartLive();
+        }
+    }
+
+    /** 视角弹窗：主摄 / 副摄 2..（多镜头设备）。 */
+    private void showChannelDialog() {
+        String[] items = new String[channelCount];
+        items[0] = "主摄";
+        for (int i = 1; i < channelCount; i++) {
+            items[i] = "副摄 " + (i + 1);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("视角")
+                .setSingleChoiceItems(items, channel, (d, which) -> {
+                    d.dismiss();
+                    switchView(which);
+                })
+                .show();
+    }
+
+    /** 展开/收起画面（图三 ↔ 图二）：多路面板竖排，每路独立变焦与时间戳。 */
+    private void toggleExpanded() {
+        if (channelCount <= 1) {
+            return;
+        }
+        expanded = !expanded;
+        Log.i(TAG, "expanded=" + expanded);
+        rebuildOverlay();
+    }
+
+    /** 图三：多路面板竖排，每路独立 Surface/解码器/变焦/时间戳，左上「收起画面」。 */
+    private void addExpandedPanels(int top) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(Color.BLACK);
+
+        int n = Math.max(1, channelCount);
+        for (int i = 0; i < n; i++) {
+            Panel p = new Panel(i, ppcsChannelOf(i));
+            FrameLayout box = new FrameLayout(this);
+            box.setBackgroundColor(Color.BLACK);
+
+            SurfaceView sv = new SurfaceView(this);
+            p.sv = sv;
+            box.addView(sv, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            sv.getHolder().addCallback(new SurfaceHolder.Callback() {
+                @Override
+                public void surfaceCreated(SurfaceHolder holder) {
+                    p.decoder = new HevcDecoder(holder.getSurface());
+                    Log.i(TAG, "panel " + p.index + " surface ready ch=" + p.ch);
+                }
+
+                @Override
+                public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                }
+
+                @Override
+                public void surfaceDestroyed(SurfaceHolder holder) {
+                    HevcDecoder d = p.decoder;
+                    p.decoder = null;
+                    if (d != null) {
+                        d.release();
+                    }
+                }
+            });
+
+            p.ts = tv("", 11, 0xCCFFFFFF, false);
+            FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.END);
+            tlp.rightMargin = dp(10);
+            tlp.bottomMargin = dp(8);
+            box.addView(p.ts, tlp);
+
+            p.ph = tv("连接中…", 13, 0x99FFFFFF, false);
+            p.ph.setGravity(Gravity.CENTER);
+            box.addView(p.ph, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            // 5s 内没帧就明确告诉这路没有画面（实测 CH6 无流）
+            final Panel fp = p;
+            handler.postDelayed(() -> {
+                if (!fp.firstFrame && fp.ph != null && !closed) {
+                    fp.ph.setText("该通道暂无画面");
+                }
+            }, 5000);
+
+            FrameLayout.LayoutParams zlp = new FrameLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(36),
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            zlp.bottomMargin = dp(4);
+            box.addView(buildPanelZoom(p), zlp);
+
+            if (i == 0) {
+                box.addView(expandButton("收起画面", v -> toggleExpanded()), topLeftMargin(dp(10), dp(8)));
+            }
+            col.addView(box, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+            panels.add(p);
+        }
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.TOP);
+        lp.topMargin = top;
+        lp.bottomMargin = dp(48);
+        root.addView(col, lp);
+    }
+
+    private LinearLayout buildPanelZoom(Panel p) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(shape(0x66000000, 14, 0, 0));
+        row.setPadding(dp(4), 0, dp(4), 0);
+
+        TextView minus = zoomButton("−");
+        minus.setOnClickListener(v -> panelZoom(p, -1));
+        row.addView(minus, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        TextView val = tv("1.0×", 12, WHITE, true);
+        val.setGravity(Gravity.CENTER);
+        p.zoomLabel = val;
+        row.addView(val, new LinearLayout.LayoutParams(dp(50), dp(30)));
+        TextView plus = zoomButton("+");
+        plus.setOnClickListener(v -> panelZoom(p, 1));
+        row.addView(plus, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        return row;
+    }
+
+    /** 单面板本地缩放：缩放自己的 SurfaceView（每档 0.25×，上限与单画面一致）。 */
+    private void panelZoom(Panel p, int delta) {
+        int next = Math.max(0, Math.min(LOCAL_MAX_ZOOM_NUM, p.zoomNum + delta));
+        if (next == p.zoomNum) {
+            return;
+        }
+        p.zoomNum = next;
+        float scale = 1.0f + p.zoomNum * 0.25f;
+        if (p.sv != null) {
+            p.sv.setScaleX(scale);
+            p.sv.setScaleY(scale);
+            p.sv.setPivotX(p.sv.getWidth() / 2f);
+            p.sv.setPivotY(p.sv.getHeight() / 2f);
+        }
+        if (p.zoomLabel != null) {
+            p.zoomLabel.setText(String.format(Locale.US, "%.1f×", 1.0f + p.zoomNum * 0.25f));
+        }
     }
 
     /** 顶栏：实时=返回/设备名/主视角/实时；云台=×/云台[/设备名/主视角]/横竖屏；横屏时副摄内联。 */
@@ -439,7 +1482,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     }
 
     private void addMainMark(LinearLayout bar) {
-        TextView mark = tv("主视角", 11, INK, true);
+        TextView mark = tv("主视角", 12, INK, true);
         mark.setBackground(shape(WHITE, 6, 0, 0));
         mark.setPadding(dp(6), dp(3), dp(6), dp(3));
         mark.setIncludeFontPadding(false);
@@ -450,13 +1493,14 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     }
 
     private View liveChip() {
-        TextView chip = tv("● 实时", 13, 0xFF7CF0B1, true);
+        // 浅薄荷底 + 深绿字（深绿实底太沉，改回浅色但保证对比度 ~7:1）。
+        TextView chip = tv("● 实时", 13, 0xFF0B6E3F, true);
         chip.setGravity(Gravity.CENTER);
         chip.setIncludeFontPadding(false);
-        chip.setBackground(shape(0x2E12B76A, 14, 0, 0));
-        chip.setPadding(dp(11), 0, dp(11), 0);
+        chip.setBackground(shape(0xFFD9F7E6, 16, 0xFFA9E6C4, 1));
+        chip.setPadding(dp(12), 0, dp(12), 0);
         chip.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)));
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)));
         return chip;
     }
 
@@ -482,31 +1526,6 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     }
 
     // ------------------------------------------------------------- 副摄（多通道）
-
-    private void addSubcamsPortrait() {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setGravity(Gravity.END);
-        TextView cap = tv("副镜头 · 点按切换", 11, 0xB8EBF1EC, false);
-        cap.setPadding(0, 0, dp(2), 0);
-        col.addView(cap, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        for (int ch = 0; ch < channelCount; ch++) {
-            if (ch == channel) {
-                continue;
-            }
-            View b = buildSubcam(ch, false);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(66), dp(50));
-            lp.topMargin = dp(7);
-            col.addView(b, lp);
-        }
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.END);
-        lp.topMargin = dp(66);
-        lp.rightMargin = dp(10);
-        root.addView(col, lp);
-    }
 
     private View buildSubcamsInline() {
         LinearLayout row = new LinearLayout(this);
@@ -538,7 +1557,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         bg.setStroke(Math.max(1, Math.round(dpF(1.5f))), 0x80FFFFFF);
         f.setBackground(bg);
         f.setContentDescription("切到副摄 " + (ch + 1));
-        f.setOnClickListener(v -> switchChannel(ch));
+        f.setOnClickListener(v -> switchView(ch));
 
         TextView badge = tv("副", compact ? 8 : 9, 0xFFBFE5CC, true);
         badge.setBackground(shape(0x6B000000, 4, 0, 0));
@@ -1544,27 +2563,40 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         }
     }
 
-    /** 多镜头：停止当前会话、以新通道重开；重置 fps/首帧并重新禁用云台（起流后自动恢复）。 */
-    private void switchChannel(int ch) {
-        if (ch < 0 || ch >= channelCount || ch == channel) {
+    /**
+     * 切换视角（多镜头）：多路码流已在同一会话并发读（CH2/CH5/CH6），
+     * 这里只换「哪一路喂给主画面」——重建解码器等新通道的关键帧，不再重开会话。
+     */
+    private void switchView(int idx) {
+        if (idx < 0 || idx >= channelCount || idx == channel) {
             return;
         }
-        channel = ch;
-        Log.i(TAG, "channel=" + channel);
-        // 切通道重置本地数字缩放（变焦状态按通道独立，原版按 nowChannel 取值）。
+        channel = idx;
+        Log.i(TAG, "view=" + channel + " ppcsCh=" + ppcsChannelOf(channel));
+        // 切视角重置本地数字缩放（变焦状态按通道独立，原版按 nowChannel 取值）。
         currentZoomNum = 0;
         maxZoomNum = 0;
-        zoomSupported = false;
+        zoomSupported = forceZoomProtocol;
         if (surfaceView != null) {
             applyLocalZoom();
         }
-        stopPlayback();
+        HevcDecoder old = decoder;
+        decoder = null;
+        if (old != null) {
+            old.release();
+        }
+        Surface s = surface;
+        if (s != null && s.isValid()) {
+            decoder = new HevcDecoder(s);
+        }
         firstFrameLogged = false;
         firstFrameElapsedMs = -1;
         fpsValue = 0;
         framesInWindow = 0;
-        rebuildOverlay();
-        startLive();
+        refreshZoomLabel();
+        if (ptzPanelOpen) {
+            queryZoom();
+        }
     }
 
     private void toggleOrientation() {
@@ -1604,6 +2636,7 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     @Override
     protected void onPause() {
         resumed = false;
+        stopMediaTools();
         stopPlayback();
         super.onPause();
     }
@@ -1620,9 +2653,12 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         cfg.initStr = BuildConfig.PPCS_INIT_STR;
         cfg.initKey = BuildConfig.PPCS_INIT_KEY;
         cfg.mode = BuildConfig.PPCS_MODE;
-        cfg.resolution = BuildConfig.PPCS_RES;
+        cfg.resolution = clampQuality(quality);
         cfg.userId = BuildConfig.PPCS_USER_ID;
-        cfg.channel = channel;
+        // 多镜头走同会话并发读 CH2/CH5/CH6（原版 FakeThree 路径），起流本身只拉主通道。
+        cfg.channel = 0;
+        // 假三目只起 CH2 + CH5 两路读线程（原版 readLiveData 对 FakeThree 也只开 _2 一路）。
+        cfg.channelCount = fakeThree ? Math.min(channelCount, 2) : channelCount;
 
         PpcsSession s = new PpcsSession(cfg, this);
         session = s;
@@ -1638,7 +2674,9 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         streaming = false;
         setPtzEnabled(false);
         Log.i(TAG, "start did_len=" + (did == null ? 0 : did.length())
-                + " mode=" + cfg.mode + " channel=" + cfg.channel);
+                + " mode=" + cfg.mode + " channel=" + cfg.channel
+                + " channels=" + cfg.channelCount + " quality=" + cfg.resolution
+                + " view=" + channel);
         setStatus("连接中…");
         updateMetrics();
         handler.removeCallbacks(fpsTicker);
@@ -1699,9 +2737,38 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
     }
 
     @Override
-    public void onFrame(byte[] data, long pts) {
+    public void onFrame(int ch, byte[] data, long pts, int sub) {
+        if (closed || unsupportedFlag || data == null) {
+            return;
+        }
+        if (expanded && channelCount > 1) {
+            // 面板模式：每路各自解码；fps/码率按「当前视角」那一路统计（与单画面口径一致）
+            boolean current = ch == ppcsChannelOf(channel);
+            if (current) {
+                bytesInWindow += data.length;
+            }
+            boolean fedAny = false;
+            for (Panel p : panels) {
+                if (p.ch == ch && feedPanel(p, data, pts)) {
+                    fedAny = true;
+                }
+            }
+            if (fedAny && current) {
+                framesInWindow++;
+            }
+            return;
+        }
+        // 单画面只用当前视角那一路（ch 为 PPCS 读通道 2/5/6）
+        if (ch != ppcsChannelOf(channel)) {
+            return;
+        }
+        bytesInWindow += data.length;
+        StreamRecorder r = recorder;
+        if (r != null) {
+            r.write(data);
+        }
         HevcDecoder d = decoder;
-        if (closed || unsupportedFlag || d == null) {
+        if (d == null) {
             return;
         }
         try {
@@ -1737,6 +2804,52 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
             unsupportedFlag = true;
             runOnUiThread(() -> onSessionError("解码失败：" + e.getMessage()));
         }
+    }
+
+    private Panel panelFor(int ch) {
+        for (Panel p : panels) {
+            if (p.ch == ch) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    /** 设备音频帧（VFrameType==0）：仅在「声音」开启时喂给 AudioPlayer。 */
+    @Override
+    public void onAudio(int ch, byte[] data, int codecId, long pts) {
+        if (closed) {
+            return;
+        }
+        AudioPlayer p = audioPlayer;
+        if (p != null && soundOn) {
+            p.feed(data, codecId);
+        }
+    }
+
+    /** 多面板里的一路：喂自己的解码器；首帧/失败只影响这一路。返回是否已交给解码器。 */
+    private boolean feedPanel(Panel p, byte[] data, long pts) {
+        HevcDecoder d = p.decoder;
+        if (d == null) {
+            return false;
+        }
+        try {
+            boolean fed = d.feed(data, pts);
+            if (fed && !p.firstFrame) {
+                p.firstFrame = true;
+                Log.i(TAG, "panel " + p.index + " first-frame ch=" + p.ch);
+                TextView ph = p.ph;
+                if (ph != null) {
+                    runOnUiThread(() -> ph.setVisibility(View.GONE));
+                }
+            }
+            return fed;
+        } catch (UnsupportedHevcException e) {
+            Log.e(TAG, "panel " + p.index + " HEVC 不可用: " + e.getMessage());
+        } catch (RuntimeException e) {
+            Log.e(TAG, "panel " + p.index + " decode failed: " + e);
+        }
+        return false;
     }
 
     /** 首帧后抓一帧存成缩略图；只在 Android 7.0+ 尝试，失败只记日志，不影响播放。 */
@@ -1845,13 +2958,24 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         statusView = new TextView(this);
         statusView.setText(text);
         statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(18);
+        statusView.setTextSize(landscape ? 18 : 15);
         statusView.setGravity(Gravity.CENTER);
-        statusView.setPadding(dp(24), dp(24), dp(24), dp(24));
-        statusView.setBackgroundColor(0x80000000);
+        statusView.setPadding(dp(18), dp(10), dp(18), dp(10));
+        statusView.setBackground(shape(0x99000000, 14, 0, 0));
         statusView.setVisibility(visible ? View.VISIBLE : View.GONE);
-        root.addView(statusView, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        if (!landscape) {
+            // 竖屏详情页：提示框只占视频区，不能压到下方的信息条与操作行
+            int screenH = getResources().getDisplayMetrics().heightPixels;
+            int topH = dp(56);
+            int centerY = expanded && channelCount > 1
+                    ? topH + Math.max(1, screenH - topH - dp(48)) / 2
+                    : topH + Math.round(getResources().getDisplayMetrics().widthPixels * 9f / 16f) / 2;
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.topMargin = Math.max(topH, centerY - dp(18));
+        }
+        root.addView(statusView, lp);
     }
 
     private void updateMetrics() {
@@ -1860,11 +2984,31 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         }
     }
 
-    /** 「15 fps · 640×360 · 首帧 1.2 s」：fps 来自 onFrame 计数近似；分辨率取解码器/默认；首帧耗时。 */
+    /** 视频与面板的时间戳（每秒刷新，格式与原版 tv_osd 一致：yyyy/MM/dd HH:mm:ss）。 */
+    private void updateTimestamps() {
+        String text = new java.text.SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.CHINA)
+                .format(new java.util.Date());
+        if (tsView != null) {
+            tsView.setText(text);
+        }
+        for (Panel p : panels) {
+            if (p.ts != null) {
+                p.ts.setText(text);
+            }
+        }
+    }
+
+    /** 「93.24KB/s · 15 fps · 640×360」：码率/fps 来自 onFrame 计数近似；分辨率取解码器/默认。 */
     private CharSequence buildMetricsText() {
         int w = 640;
         int h = 360;
         HevcDecoder d = decoder;
+        if (expanded && channelCount > 1) {
+            Panel p = panelFor(ppcsChannelOf(channel));
+            if (p != null) {
+                d = p.decoder;
+            }
+        }
         if (d != null) {
             int dw = d.getWidth();
             int dh = d.getHeight();
@@ -1873,14 +3017,11 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
                 h = dh;
             }
         }
-        String fpsPart = fpsValue + " fps";
-        String first = firstFrameElapsedMs >= 0
-                ? String.format(Locale.US, "%.1f s", firstFrameElapsedMs / 1000f)
-                : "--";
-        String rest = " · " + w + "×" + h + " · 首帧 " + first;
-        SpannableString s = new SpannableString(fpsPart + rest);
-        s.setSpan(new StyleSpan(Typeface.BOLD), 0, fpsPart.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        s.setSpan(new ForegroundColorSpan(Color.WHITE), 0, fpsPart.length(),
+        String ratePart = String.format(Locale.US, "%.2fKB/s", (float) kbpsValue);
+        String rest = " · " + fpsValue + " fps · " + w + "×" + h;
+        SpannableString s = new SpannableString(ratePart + rest);
+        s.setSpan(new StyleSpan(Typeface.BOLD), 0, ratePart.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        s.setSpan(new ForegroundColorSpan(landscape ? Color.WHITE : INK), 0, ratePart.length(),
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return s;
     }
@@ -1900,9 +3041,17 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
         }
         closed = true;
         Log.i(TAG, "close reason=" + reason);
+        stopMediaTools();
         dismissCalibrationDialog();
         LiveNativePlugin.onClosed(reason);
         finish();
+    }
+
+    /** 离开播放 / 切流前的收尾：停录像、停对讲、停声音。 */
+    private void stopMediaTools() {
+        stopRecord(false);
+        stopTalk();
+        stopSound();
     }
 
     @Override
@@ -1941,6 +3090,34 @@ public class LivePlayerActivity extends Activity implements PpcsSession.Listener
             g.setStroke(Math.max(1, Math.round(dpF(strokeDp))), strokeColor);
         }
         return g;
+    }
+
+    /**
+     * 瓷石质感底：无描边，面层只留极浅的自上而下冷调渐变（顶部近白、底部偏冷灰），
+     * 立体感交给外投影（见 softShadow），对应参考图「白瓷片浮在浅底上」的做法。
+     */
+    private GradientDrawable porcelain(int base, float radiusDp) {
+        GradientDrawable face = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {mixColor(base, 0xFFFFFFFF, 0.16f), mixColor(base, 0xFF9AA7BF, 0.10f)});
+        face.setCornerRadius(dpF(radiusDp));
+        return face;
+    }
+
+    /** 瓷面卡片的悬浮投影：低透明度冷灰蓝，API 28+ 指定阴影色，低版本用系统默认。 */
+    private void softShadow(View v, float elevationDp) {
+        v.setElevation(dpF(elevationDp));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            v.setOutlineSpotShadowColor(0x661A2C52);
+            v.setOutlineAmbientShadowColor(0x331A2C52);
+        }
+    }
+
+    /** 两色按比例混合，ratio 为 0 取 a、1 取 b。 */
+    private int mixColor(int a, int b, float ratio) {
+        int r = Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * ratio);
+        int g = Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * ratio);
+        int bl = Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * ratio);
+        return Color.argb(255, r, g, bl);
     }
 
     private GradientDrawable topScrim() {

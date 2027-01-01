@@ -5,7 +5,7 @@ import { ensureFreshTicket } from '../admission'
 import TabBar, { formatClientNo } from './ui'
 
 // 版本号唯一真源是 package.json，由 vite define 注入（当前 1.0.1）。
-const VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '1.0.5'
+const VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '1.0.6'
 
 type Props = {
   clientNo?: string
